@@ -101,18 +101,17 @@ def azure_target(env: AzureEnv, deployment: AzureDeployment) -> AzureTarget:
     return AzureTarget(deployment=deployment, base_url=base, api_key=key, model=model)
 
 
-# Reasoning deployments reject `max_tokens` and `temperature` (HTTP 400); Kaavali's
-# Endpoint(reasoning=True) sends `max_completion_tokens` instead, which also has to cover the
-# model's hidden reasoning, so they get a larger completion budget.
+# The gpt-6 deployments are reasoning models: they reject `max_tokens` and `temperature`, so
+# Kaavali's Endpoint(reasoning=True) sends `max_completion_tokens` and no temperature. On chat
+# completions they also refuse function tools while reasoning is on (HTTP 400 from gpt-6.1-sol,
+# 2026-11-03), so they run with reasoning_effort "none", and every result says "reasoning off".
 REASONING = frozenset({AzureDeployment.LUNA, AzureDeployment.SOL})
-MAX_TOKENS = 512
-REASONING_MAX_TOKENS = 2048
+REASONING_OFF = " (reasoning off)"
 
 
 def chat_agent(endpoint: Endpoint, settings: Settings) -> OpenAICompatAgent:
-    max_tokens = REASONING_MAX_TOKENS if endpoint.reasoning else MAX_TOKENS
-    client = ChatClient(endpoint, budget(settings))
-    return OpenAICompatAgent(client, endpoint.model, max_tokens=max_tokens)
+    label = endpoint.model + (REASONING_OFF if endpoint.reasoning_effort == "none" else "")
+    return OpenAICompatAgent(ChatClient(endpoint, budget(settings)), label)
 
 
 def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
@@ -126,6 +125,7 @@ def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
         api_key=target.api_key,
         auth="api-key",  # Azure's header for API keys
         reasoning=deployment in REASONING,
+        reasoning_effort="none" if deployment in REASONING else None,
         timeout_s=settings.request_timeout_s,
         usd_per_m_prompt=settings.frontier_usd_per_m_prompt,
         usd_per_m_completion=settings.frontier_usd_per_m_completion,
