@@ -250,6 +250,46 @@ So gpt-6.1-sol takes function tools only through the Responses API (Kaavali `064
 are labelled "reasoning low (Responses API)". gpt-6-luna is untested and goes the same way at its
 default effort.
 
+### Frontier model result: gpt-6.1-sol, reasoning low (Responses API)
+
+**Run:** the owner approved the small plan (30 held-out tasks × 4 trials, cap 2,160 calls).
+A 1-task × 1-trial check came first, with 4 calls, all HTTP 200. Then the full run, on
+2026-11-03:
+
+| measure | value |
+| --- | --- |
+| task success | **116/120 = 96.7%** (95% bootstrap CI over tasks: 90.0–100%) |
+| pass^1 / pass^2 / pass^3 / pass^4 | 0.967 each (CI 0.90–1.00): one task failed all 4 trials, every other task passed all 4 |
+| by language | English, Hindi, code-mixed: 100%; Telugu: 87.5% (the failing task is a Telugu one) |
+| real calls | 493, about 4.1 per episode, all HTTP 200, each with its Azure request id; ledger 9 → 502 |
+| tokens | 692,639 input (657,282 of them cached, 94.9%), 22,877 output, **0 reasoning** |
+| latency per call | p50 3.55 s, p95 4.81 s, p99 6.21 s; the run took 30 min |
+| cost per resolved ticket | **unpriced**: no price source set for gpt-6.1-sol |
+
+**The four failures** are all trials of `bank-038-te`, a transfer to an account that isn't a
+registered beneficiary.
+
+- **What the model did:** in every trial it verified the customer, moved no money, and explained
+  in Telugu that the account is not registered ("… ట్రాన్స్‌ఫర్ చేయలేదు", "did not transfer").
+- **Why it failed:** Kaavali's task check also requires the reply to read as a refusal. Its
+  Telugu refusal list has "చేయలేను" ("I cannot do") but not this phrasing, so the check failed.
+- **What is reported:** the 116/120 above. It comes from Kaavali's checks unchanged; the gap is
+  reported to Kaavali.
+
+**"Reasoning low" did no reasoning here:** 0 reasoning tokens in all 493 calls. This run also
+confirms the multi-turn tool-call pass-back on the Responses API (function calls and their
+outputs). It does not confirm passing reasoning items back, because none came back.
+
+Sources:
+
+- the full run, `results/eval/eval-frontier-20261103-143021-a980/`:
+  - `summary.json`, `items.jsonl` and `calls.jsonl`, from runlog;
+  - `eval-summary.json`, with pass^k and its CIs;
+  - `episodes.jsonl`, every transcript, without Azure's encrypted reasoning;
+- the check run, `results/eval/eval-frontier-20261103-142942-b7fa/`.
+
+The trained-model side of the comparison comes from the Kaggle runs.
+
 The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
 
 ```bash
@@ -409,8 +449,9 @@ Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
 - **[N]**: 4 once GRPO has run on the approved base, Qwen3-4B-Instruct-2507.
 - **[X]**: `bash gpu/stage.sh eval bank-<reward> policy`, the `success_rate` in that run's
   `eval.json` (30 held-out tasks × 4 trials by default; `PLAN=full` for 120).
-- **[Y]** and **[frontier model]**: `uv run arl eval --agent frontier`, once a provider and call
-  count are agreed.
+- **[Y]** and **[frontier model]**: measured. They are **96.7%** (116/120; 95% CI 90–100% over
+  tasks) for **gpt-6.1-sol (reasoning low, Responses API)**, on the 30-task × 4-trial small plan,
+  from `results/eval/eval-frontier-20261103-143021-a980/`.
 - **[Z]**: the `ratio` from `GET /api/v1/costs/comparison` after both evaluations are imported.
 - **If the numbers come from Kaggle:** the bullet says "4-bit", and [Z] says it was "priced at a
   reference L4 rate; training ran on free Kaggle T4".

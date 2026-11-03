@@ -1,0 +1,35 @@
+{
+  "run_id": "eval-frontier-20261103-142942-b7fa",
+  "role": "frontier",
+  "agent": "frontier",
+  "model": "gpt-6.1-sol, reasoning low (Responses API)",
+  "provenance": "real",
+  "tasks": 1,
+  "trials": 1,
+  "episodes": 1,
+  "resolved": 1,
+  "success_rate": 1.0,
+  "pass_k": {
+    "1": 1.0
+  },
+  "success_ci": [
+    1.0,
+    1.0
+  ],
+  "pass_k_ci": {
+    "1": [
+      1.0,
+      1.0
+    ]
+  },
+  "by_language": {
+    "te": 1.0
+  },
+  "prompt_tokens": 5590,
+  "completion_tokens": 151,
+  "wall_seconds": 18.948361417000342,
+  "total_cost_usd": 0.0,
+  "cost_basis": "none",
+  "price_source": "",
+  "cost_per_resolved_usd": null
+}

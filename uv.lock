@@ -401,6 +401,7 @@ dev = [
     { name = "ruff", specifier = ">=0.8" },
     { name = "runlog", editable = "../00-runlog" },
     { name = "types-pyyaml", specifier = ">=6.0" },
+    { name = "vastgpu", editable = "../00-vastgpu" },
 ]
 
 [[package]]

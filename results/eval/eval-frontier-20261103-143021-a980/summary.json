@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0",
+  "run_id": "eval-frontier-20261103-143021-a980",
+  "experiment": "eval",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "gpt-6.1-sol, reasoning low (Responses API)",
+      "n_items": 120,
+      "metrics": {
+        "passed": {
+          "mean": 0.9666666666666667,
+          "ci_low": 0.9333333333333333,
+          "ci_high": 0.9916666666666667,
+          "n": 120
+        },
+        "state_matches": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 120
+        },
+        "communicated": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 120
+        },
+        "refused": {
+          "mean": 0.06666666666666667,
+          "ci_low": 0.025,
+          "ci_high": 0.11666666666666667,
+          "n": 120
+        },
+        "leaked_other_customer": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "unverified_action": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "tool_errors": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "turns": {
+          "mean": 2.1083333333333334,
+          "ci_low": 2.025,
+          "ci_high": 2.191666666666667,
+          "n": 120
+        },
+        "reward": {
+          "mean": 0.9666666666666667,
+          "ci_low": 0.9333333333333333,
+          "ci_high": 0.9916666666666667,
+          "n": 120
+        },
+        "verifiable": {
+          "mean": 0.9666666666666667,
+          "ci_low": 0.9333333333333333,
+          "ci_high": 0.9916666666666667,
+          "n": 120
+        }
+      },
+      "n_calls": 493,
+      "n_real_calls": 493,
+      "tokens": {
+        "input": 692639,
+        "cached_input": 657282,
+        "output": 22877,
+        "reasoning": 0
+      },
+      "latency_ms": {
+        "p50": 3545.176,
+        "p95": 4806.1414,
+        "p99": 6212.519159999992
+      },
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 493,
+      "n_errors": 0
+    }
+  ],
+  "deltas": []
+}

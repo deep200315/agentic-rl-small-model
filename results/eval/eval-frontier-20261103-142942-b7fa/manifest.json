@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "run_id": "eval-frontier-20261103-142942-b7fa",
+  "project": "08-agentic-rl-small-model",
+  "experiment": "eval",
+  "command": [
+    "/Users/deeptanushkapaka/Downloads/nvidia-portfolio/08-agentic-rl-small-model/.venv/bin/arl",
+    "eval",
+    "--agent",
+    "frontier",
+    "--limit",
+    "1",
+    "--trials",
+    "1"
+  ],
+  "started_at": "2026-11-03T14:29:42.178563Z",
+  "ended_at": "2026-11-03T14:30:01.154714Z",
+  "status": "succeeded",
+  "git": {
+    "commit": "56bd663ce6465ef54f475345121d3c0b0c9df89f",
+    "dirty": false
+  },
+  "config": {
+    "agent": "frontier",
+    "model": "gpt-6.1-sol, reasoning low (Responses API)",
+    "plan": "small",
+    "trials": 1,
+    "tasks": 1,
+    "customer": "scripted",
+    "role": "frontier"
+  },
+  "config_sha256": "57737061bcba64ac3cbac1646e5a42ddd2313a67547d8c6ca9414c3840602a48",
+  "seed": null,
+  "dataset": {
+    "name": "kaavali-held-out-small",
+    "version": "kaavali 0.1.0",
+    "sha256": "085e9d067f04807ad6055e3413790084b4c7fdc53761e6e433c3e9a780529b66",
+    "item_count": 1
+  },
+  "models": {
+    "agent": {
+      "provider": "azure",
+      "deployment": "gpt-6.1-sol",
+      "model": null
+    }
+  },
+  "prices": null,
+  "budget": {
+    "hard_limit": 2165,
+    "ledger_path": ".arl/llm_ledger.json",
+    "ledger_before": 5,
+    "ledger_after": 9,
+    "note": null
+  },
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit",
+    "python": "3.12.16",
+    "cpu": "Apple M6",
+    "gpus": [],
+    "image": null,
+    "image_digest": null,
+    "dph": null,
+    "instance_id": null
+  },
+  "log_payloads": false,
+  "error": null,
+  "backfilled": false,
+  "nulls": [
+    {
+      "field": "prices",
+      "reason": "no price table set for this run: costs are unpriced"
+    },
+    {
+      "field": "calls[*].request_id",
+      "reason": "null for fake calls and when the provider sends no x-request-id / apim-request-id"
+    }
+  ]
+}
