@@ -17,8 +17,12 @@ platform, it is reported as not checked instead of failing. Run by `stage.sh cpu
 host only (vLLM is not in this project's lock file).
 """
 
+import dataclasses
+import importlib.util
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 
@@ -44,6 +48,22 @@ def parse_only_platform() -> None:
     from vllm.platforms import current_platform
 
     assert current_platform.device_type == "cuda", current_platform
+
+
+def compiled_kernels() -> None:
+    """vLLM's compiled libraries must be installed. Without a CUDA driver they cannot load, so
+    vLLM logs "No module named 'vllm._C'" on a CPU host; this checks the files are there."""
+    spec = importlib.util.find_spec("vllm")
+    assert spec is not None and spec.origin is not None
+    root = Path(spec.origin).parent
+    found = sorted(
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.so")
+        if p.name.startswith(("_C", "_moe_C", "_vllm_fa"))
+    )
+    print(f"  compiled kernels in {root}: {', '.join(found) or 'NONE'}")
+    if not any(name.startswith("_C") for name in found):
+        sys.exit("vLLM's compiled kernels (_C) are not installed")
 
 
 def model_config(engine: Any) -> None:
@@ -77,6 +97,7 @@ def serve(model: str, flags: list[str]) -> None:
         f"reasoning_parser {getattr(args, 'reasoning_parser', None)}, "
         f"chat template kwargs {getattr(args, 'default_chat_template_kwargs', None)}"
     )
+    compiled_kernels()
     model_config(engine)
 
 
@@ -98,13 +119,22 @@ def art_engine_args() -> None:
 
 
 def engine(model: str, by_reward: dict[str, dict[str, Any]]) -> None:
+    # Building engine arguments loads vLLM's plugins, and ART's runtime patches import CUDA-only
+    # attention kernels (the third CPU check failed there). They change how the engine runs,
+    # not which arguments it takes, so this check runs without them.
+    os.environ.setdefault("VLLM_PLUGINS", "")
     parse_only_platform()
     from vllm.engine.arg_utils import AsyncEngineArgs
 
+    fields = {field.name for field in dataclasses.fields(AsyncEngineArgs)}
     for reward, engine_args in by_reward.items():
-        built = AsyncEngineArgs(model=model, **engine_args)  # an unknown key is a TypeError
+        unknown = sorted(set(engine_args) - fields)
+        if unknown:
+            sys.exit(f"ART engine args, {reward}: vLLM takes no {unknown}")
+        built = AsyncEngineArgs(model=model, **engine_args)
         print(f"ART engine args, {reward}: {engine_args}")
         model_config(built)
+    compiled_kernels()
 
 
 def main(argv: list[str]) -> None:
