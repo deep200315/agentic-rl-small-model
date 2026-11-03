@@ -41,11 +41,11 @@ run = "bash gpu/kaggle/weights.sh"
 
 [[stage]]
 name = "smoke"
-description = "15-minute Kaggle check: GPU APIs, 3 SFT steps and the merge, GRPO resumed, a 2-task eval"
+description = "Kaggle check: preflight, GPU APIs, 3 SFT steps and the merge, GRPO resumed, a 2-task eval; stops itself at 70 min"
 backend = "kaggle"
 machine_shape = "NvidiaTeslaT4"
 enable_internet = true
-timeout_hours = 1.0
+timeout_hours = 1.5
 setup = "bash gpu/kaggle/setup.sh"
 run = "bash gpu/kaggle/stage.sh smoke"
 results = ["gpu/results-kaggle-smoke"]

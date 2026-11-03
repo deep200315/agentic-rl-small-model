@@ -33,7 +33,7 @@ def grpo_config(profile: GPUProfile, reward: RewardKind, **overrides: Any) -> Ar
     if profile is GPUProfile.KAGGLE_T4:
         defaults = {"load_in_4bit": True, "max_seq_length": 4096, "precision": "fp16"}
         if reward is RewardKind.VERIFIABLE:  # no judge: the second T4 serves rollouts
-            defaults |= {"gpu_mode": "dedicated", "gpu_memory_utilization": 0.85}
+            defaults |= {"gpu_mode": "dedicated", "gpu_memory_utilization": 0.80}
         else:  # the judge takes the second T4
             defaults |= {"gpu_mode": "shared", "gpu_memory_utilization": 0.55}
     return ArtGRPOConfig(reward=reward, **(defaults | overrides))

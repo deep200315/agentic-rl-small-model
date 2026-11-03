@@ -67,6 +67,25 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 - **If week1 needed `week1-resume`,** point `week2`'s `kernel_sources` at that kernel before
   pushing.
 
+## Safeguards (from Project 3's Kaggle runs)
+
+- **Preflight (under a minute, before anything heavy):** two GPUs visible, the setup venvs present,
+  the cached weights found (or a note that they will download), torch sees both GPUs, free disk.
+- **Hard time limits:** every long step runs under `timeout`, killed 10 min before the session
+  limit. A hang, such as a stuck process or an NCCL wait, can't eat the quota. The smoke stage
+  stops itself at 70 min after setup began.
+- **NCCL:** every job is one process per GPU (no DDP), so no NCCL collective can hang. PyTorch's
+  NCCL error handling is on all the same.
+- **One GPU per job:** SFT and the merge are pinned to GPU 0 (`CUDA_VISIBLE_DEVICES=0`), so the
+  Trainer can't spread a 4-bit model over both cards.
+- **GPU memory (a T4 has 14.56 GiB usable):**
+  - GPU 0: a 4-bit 4B base (about 3 GB) plus a LoRA, its AdamW state (LoRA parameters only) and
+    activations with gradient checkpointing.
+  - GPU 1: ART's rollout vLLM in dedicated mode at 0.80 of the card (about 11.6 GiB: 8 GB of fp16
+    weights plus KV cache), or in week 2 the AWQ judge at 0.80.
+  - `nvidia-smi` samples both GPUs every 2 s into `logs/gpu-memory.csv`; the peak per GPU is
+    written to `logs/gpu-memory-peak.txt` when the stage ends, even when it fails.
+
 ## Sessions, checkpoints and resume
 
 - **Session clock:** the stage script records the session's start (`ARL_SESSION_STARTED_AT`).

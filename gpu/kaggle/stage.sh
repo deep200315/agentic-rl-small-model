@@ -58,6 +58,9 @@ export ARL_LEDGER_PATH="$RESULTS/llm_ledger.json"
 export ARL_JUDGE_BASE_URL="${ARL_JUDGE_BASE_URL:-http://127.0.0.1:8102/v1}"
 export ARL_JUDGE_MODEL="${ARL_JUDGE_MODEL:-judge}"
 export ACCELERATE_MIXED_PRECISION=fp16 # T4: no bf16
+# Every job here is one process per GPU (no DDP), so no NCCL collective can hang; if one ever
+# does, fail instead of waiting out the default 30 min. `bounded` below caps every step anyway.
+export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 # Cost per resolved ticket: Kaggle hours are free, so evaluations are priced at a reference L4
 # rate (owner's decision, 2026-11-03); results say "priced at a reference L4 rate; training ran
 # on free Kaggle T4".
@@ -67,6 +70,41 @@ export ARL_GPU_PRICE_SOURCE="${ARL_GPU_PRICE_SOURCE:-vast.ai on-demand median, L
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
+}
+
+preflight() { # under a minute, before anything heavy
+  local t0=$SECONDS
+  [[ "$(nvidia-smi -L | wc -l)" -ge 2 ]] || die "preflight: expected 2 GPUs, got $(nvidia-smi -L | wc -l)"
+  nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+  [[ -x "$ARL" && -x "$TRAIN_ARL" ]] || die "preflight: run gpu/kaggle/setup.sh first"
+  if [[ -d "$BASE_MODEL" ]]; then
+    compgen -G "$BASE_MODEL/*.safetensors" >/dev/null || die "preflight: no weights in $BASE_MODEL"
+  else
+    echo "preflight: $BASE_MODEL is not cached under $INPUT; it will download from Hugging Face"
+  fi
+  "$VENVS/train/bin/python" -c 'import torch; n = torch.cuda.device_count(); assert n >= 2, n; print("torch", torch.__version__, "GPUs", n, "bf16", torch.cuda.is_bf16_supported())'
+  df -h /tmp /kaggle/working 2>/dev/null | tail -n +2 || true
+  echo "preflight ok in $((SECONDS - t0)) s"
+}
+
+bounded() { # run a step, killed if it would outlive the session (a hang never eats the quota)
+  local left
+  left="$("$ARL" session-left)"
+  ((left > 900)) || die "less than 15 min left in this session"
+  timeout --signal=TERM --kill-after=120 "$((left - 600))s" "$@"
+}
+
+sample_memory() { # every 2 s, both GPUs, until the stage ends
+  mkdir -p "$1"
+  nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv,noheader,nounits -lms 2000 \
+    >"$1/gpu-memory.csv" &
+  echo $!
+}
+
+peak_memory() { # csv dir
+  awk -F', ' '$2 > peak[$1] { peak[$1] = $2; total[$1] = $3 }
+    END { for (g in peak) printf "GPU %s peak %d MiB of %d MiB\n", g, peak[g], total[g] }' \
+    "$1/gpu-memory.csv" | sort | tee "$1/gpu-memory-peak.txt"
 }
 
 restore() { # the previous session's output, once per session
@@ -94,14 +132,14 @@ finished() { # GRPO run folder whose notes say it finished
 sft() {
   [[ -f "$RESULTS/sft/adapter/adapter_config.json" ]] && return 0
   "$ARL" sft-data --out "$RESULTS/sft/train.jsonl"
-  "$TRAIN_ARL" train-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
+  CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" train-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
     --data "$RESULTS/sft/train.jsonl" --out "$RESULTS/sft" --merged-dir "$MERGED"
 }
 
 merged() { # the merged SFT model in /tmp, rebuilt from the saved adapter when missing
   [[ -f "$MERGED/config.json" ]] && return 0
   [[ -f "$RESULTS/sft/adapter/adapter_config.json" ]] || die "run the sft stage first"
-  "$TRAIN_ARL" merge-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
+  CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" merge-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
     --adapter "$RESULTS/sft/adapter" --out "$MERGED"
 }
 
@@ -111,7 +149,7 @@ grpo() { # reward
   local judge=(--judge fake)
   [[ "$1" == verifiable ]] || judge=(--judge llm)
   "$ARL" grpo-plan "${PROFILE[@]}" --reward "$1"
-  "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward "$1" "${judge[@]}" --base-model "$MERGED"
+  bounded "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward "$1" "${judge[@]}" --base-model "$MERGED"
 }
 
 evaluate() { # reward [--baseline]
@@ -119,7 +157,7 @@ evaluate() { # reward [--baseline]
   [[ -e "$marker" ]] && return 0
   finished "$1" || die "the grpo $1 run has not finished"
   merged
-  "$TRAIN_ARL" eval-trained "${PROFILE[@]}" --reward "$1" --base-model "$MERGED" ${2:+"$2"}
+  bounded "$TRAIN_ARL" eval-trained "${PROFILE[@]}" --reward "$1" --base-model "$MERGED" ${2:+"$2"}
   mkdir -p "$RESULTS/done" && touch "$marker"
 }
 
@@ -127,7 +165,7 @@ judge() {
   mkdir -p "$RESULTS/logs"
   # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
   CUDA_VISIBLE_DEVICES=1 nohup "$VLLM" serve "$JUDGE_MODEL" --host 127.0.0.1 --port 8102 \
-    --served-model-name judge --dtype half --max-model-len 8192 --gpu-memory-utilization 0.85 \
+    --served-model-name judge --dtype half --max-model-len 8192 --gpu-memory-utilization 0.80 \
     $JUDGE_FLAGS >"$RESULTS/logs/judge.log" 2>&1 &
   echo $! >"$RESULTS/logs/judge.pid"
   for _ in $(seq 1 120); do
@@ -148,16 +186,22 @@ case "$stage" in
     SMOKE="${SMOKE_DIR:-gpu/results-kaggle-smoke}"
     MERGED="/tmp/arl-smoke-merged"
     export ARL_DATA_DIR="$SMOKE" ARL_RUNS_DIR="$SMOKE/runlog" ARL_LEDGER_PATH="$SMOKE/ledger.json"
-    "$VENVS/train/bin/python" -m pytest tests/gpu -q -p no:cacheprovider
+    # The smoke has its own hard cap: 70 min after setup began, whatever the steps do.
+    export ARL_SESSION_STOP_HOURS="${SMOKE_HOURS:-1.17}"
+    preflight
+    sampler="$(sample_memory "$SMOKE/logs")"
+    trap 'kill "$sampler" 2>/dev/null; peak_memory "$SMOKE/logs"' EXIT
+    bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q -p no:cacheprovider
     "$ARL" sft-data --out "$SMOKE/sft/train.jsonl"
-    "$TRAIN_ARL" train-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
-      --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" --merged-dir "$MERGED" --max-steps 3
+    CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" train-sft "${PROFILE[@]}" \
+      --base-model "$BASE_MODEL" --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" \
+      --merged-dir "$MERGED" --max-steps 3
     for steps in 1 2; do # the second call resumes from the first one's checkpoint
-      "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward verifiable --judge fake --run-id smoke \
-        --base-model "$MERGED" --steps "$steps" --tasks-per-step 2 --group-size 2
+      bounded "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward verifiable --judge fake \
+        --run-id smoke --base-model "$MERGED" --steps "$steps" --tasks-per-step 2 --group-size 2
     done
     # 2 tasks x 1 trial: at most 36 calls (3 customer turns x 6 agent steps each), on this GPU.
-    ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-36}" "$TRAIN_ARL" eval-trained "${PROFILE[@]}" \
+    ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-36}" bounded "$TRAIN_ARL" eval-trained "${PROFILE[@]}" \
       --run-id smoke --base-model "$MERGED" --limit 2 --trials 1
     grep -h '"event":"train_step"' "$SMOKE"/runlog/grpo/*/run.log |
       sed -n 's/.*"step_seconds":\([0-9.]*\).*/smoke GRPO step: \1 s for 4 episodes (a full step has 48)/p'
@@ -177,6 +221,9 @@ case "$stage" in
     # most 2,160 calls each (30 tasks x 4 trials x 18 calls).
     export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-4320}"
     restore
+    preflight
+    sampler="$(sample_memory "$RESULTS/logs")"
+    trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
     enough_time 45 && sft
     enough_time 30 && grpo verifiable
     finished verifiable || exit 0 # stopped for the session limit; the next session resumes
@@ -188,6 +235,9 @@ case "$stage" in
     # evaluations of at most 2,160 calls each.
     export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-12480}"
     restore
+    preflight
+    sampler="$(sample_memory "$RESULTS/logs")"
+    trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null || judge
     for reward in judge mix; do
       enough_time 30 && grpo "$reward"
