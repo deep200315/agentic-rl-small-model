@@ -8,15 +8,42 @@
     python gpu/kaggle/vllm_args.py engine MODEL JSON         those arguments through vLLM's
                                                              engine (ART's vLLM runtime venv)
 
-Parsing and building the engine arguments catch a wrong flag, value or key. Building the model
-config also reads MODEL's config.json (dtype, context length, quantization); vLLM may need a GPU
-platform for that, and then it is reported as not checked here instead of failing. Run by
-`stage.sh cpucheck`; GPU host only (vLLM is not in this project's lock file).
+Parsing and building the engine arguments catch a wrong flag, value or key. vLLM 0.25 builds
+its CLI defaults through a DeviceConfig that must detect a device, which a CPU session has
+none of ("Failed to infer device type", the second CPU check), so a stand-in CUDA platform
+answers that one question; nothing here runs on a device. Building the model config also reads
+MODEL's config.json (dtype, context length, quantization); if that needs more of a real
+platform, it is reported as not checked instead of failing. Run by `stage.sh cpucheck`; GPU
+host only (vLLM is not in this project's lock file).
 """
 
 import json
 import sys
 from typing import Any
+
+
+def parse_only_platform() -> None:
+    """Make vLLM's current platform a CUDA stand-in, before anything reads it."""
+    import vllm.platforms as platforms
+    from vllm.platforms.interface import Platform, PlatformEnum
+
+    current = getattr(platforms, "_current_platform", None)
+    if current is not None and getattr(current, "device_type", ""):
+        return  # a real device was found (a GPU host): leave it
+
+    class ParseOnlyCuda(Platform):
+        _enum = PlatformEnum.CUDA
+        device_name = "cuda"
+        device_type = "cuda"
+        dispatch_key = "CUDA"
+        ray_device_key = "GPU"
+        dist_backend = "nccl"
+        device_control_env_var = "CUDA_VISIBLE_DEVICES"
+
+    platforms._current_platform = ParseOnlyCuda()
+    from vllm.platforms import current_platform
+
+    assert current_platform.device_type == "cuda", current_platform
 
 
 def model_config(engine: Any) -> None:
@@ -32,6 +59,7 @@ def model_config(engine: Any) -> None:
 
 
 def serve(model: str, flags: list[str]) -> None:
+    parse_only_platform()
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.entrypoints.openai.cli_args import make_arg_parser
 
@@ -70,6 +98,7 @@ def art_engine_args() -> None:
 
 
 def engine(model: str, by_reward: dict[str, dict[str, Any]]) -> None:
+    parse_only_platform()
     from vllm.engine.arg_utils import AsyncEngineArgs
 
     for reward, engine_args in by_reward.items():

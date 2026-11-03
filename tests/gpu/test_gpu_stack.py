@@ -143,17 +143,43 @@ def test_the_turn_headers_tokenize_the_same_inside_every_conversation() -> None:
         assert _occurrences(ids, instruction) >= 1, record.task_id
 
 
+def _unsloth_masking() -> Any:
+    """unsloth_zoo's `train_on_responses_only`. Without a GPU, unsloth_zoo's package init refuses
+    to load (NotImplementedError), so its `dataset_utils` module is loaded under a bare package
+    instead: the same masking code, without the device check."""
+    try:
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+
+        return train_on_responses_only
+    except Exception as exc:
+        if torch.cuda.is_available():
+            raise
+        refused = f"{type(exc).__name__}: {exc}"
+    import importlib.util
+    import sys
+    import types
+
+    spec = importlib.util.find_spec("unsloth_zoo")
+    if spec is None or not spec.submodule_search_locations:
+        pytest.skip("unsloth_zoo is not installed here")
+    for name in [m for m in sys.modules if m == "unsloth_zoo" or m.startswith("unsloth_zoo.")]:
+        del sys.modules[name]
+    package = types.ModuleType("unsloth_zoo")
+    package.__path__ = list(spec.submodule_search_locations)
+    sys.modules["unsloth_zoo"] = package
+    try:
+        module = importlib.import_module("unsloth_zoo.dataset_utils")
+    except Exception as exc:
+        pytest.skip(f"unsloth_zoo needs a GPU ({refused}); dataset_utils alone: {exc!r}")
+    return module.train_on_responses_only
+
+
 @needs_base_model
 def test_unsloths_response_only_masking_trains_exactly_the_assistant_turns() -> None:
     """Unsloth's own masking function on a tiny batch, against the spans worked out from text."""
     from app.core.train.sft import response_spans
 
-    try:
-        from unsloth_zoo.dataset_utils import train_on_responses_only
-    except Exception as exc:
-        if torch.cuda.is_available():
-            raise
-        pytest.skip(f"unsloth_zoo does not load without a GPU ({type(exc).__name__})")
+    train_on_responses_only = _unsloth_masking()
     if "return_function" not in inspect.signature(train_on_responses_only).parameters:
         pytest.skip("this unsloth_zoo has no return_function: checked with a trainer on the GPU")
 
