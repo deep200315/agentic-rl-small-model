@@ -45,6 +45,11 @@ export ARL_LEDGER_PATH="$RESULTS/llm_ledger.json"
 export ARL_JUDGE_BASE_URL="${ARL_JUDGE_BASE_URL:-http://127.0.0.1:8102/v1}"
 export ARL_JUDGE_MODEL="${ARL_JUDGE_MODEL:-judge}"
 export ACCELERATE_MIXED_PRECISION=fp16 # T4: no bf16
+# Cost per resolved ticket: Kaggle hours are free, so evaluations are priced at a reference L4
+# rate (owner's decision, 2026-11-03); results say "priced at a reference L4 rate; training ran
+# on free Kaggle T4".
+export ARL_GPU_USD_PER_HOUR="${ARL_GPU_USD_PER_HOUR:-0.42}"
+export ARL_GPU_PRICE_SOURCE="${ARL_GPU_PRICE_SOURCE:-vast.ai on-demand median, L4, VASTAI.md live search 2026-11-03}"
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -148,6 +153,9 @@ case "$stage" in
     enough_time 30 && evaluate "$2" "${3:-}"
     ;;
   week1)
+    # Approved caps (2026-11-03), on the cumulative ledger in $RESULTS: two evaluations of at
+    # most 2,160 calls each (30 tasks x 4 trials x 18 calls).
+    export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-4320}"
     enough_time 45 && sft
     enough_time 30 && grpo verifiable
     finished verifiable || exit 0 # stopped for the session limit; the next session resumes
@@ -155,6 +163,9 @@ case "$stage" in
     enough_time 30 && evaluate verifiable --baseline
     ;;
   week2)
+    # Week 1's 4,320, plus 1,920 judge calls for each of the judge and mix runs and two more
+    # evaluations of at most 2,160 calls each.
+    export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-12480}"
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null || judge
     for reward in judge mix; do
       enough_time 30 && grpo "$reward"

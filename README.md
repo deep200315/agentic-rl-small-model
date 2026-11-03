@@ -268,8 +268,17 @@ The primary plan is **Kaggle's free 2× T4** ([gpu/kaggle/README.md](gpu/kaggle/
   10.5 h. Running the same command in the next session resumes it.
 - **Logs:** each session writes runlog records of every rollout, judge call, episode and step.
 
-`bash gpu/kaggle/stage.sh smoke` is the 15-minute check before any long run. Kaggle trains a
-4-bit LoRA, so a résumé number from it must say so.
+`bash gpu/kaggle/stage.sh smoke` is the 15-minute check before any long run.
+
+The owner made these decisions on 2026-11-03:
+
+- **Judge:** Qwen3-8B-AWQ, downloaded on Kaggle only.
+- **Call caps:** each evaluation at most 2,160 calls; the judge and mix runs 1,920 judge calls
+  each.
+- **Cost:** cost per resolved ticket is priced at vast.ai's on-demand L4 median, $0.42/h, and
+  labelled "priced at a reference L4 rate; training ran on free Kaggle T4".
+- **Labelling:** every Kaggle-derived number says "4-bit".
+- **Starting a run:** only on the owner's go-ahead, through vastgpu's Kaggle backend.
 
 The fallback is one rented H100 SXM or A100 80GB on vast.ai (`--profile a100`: bf16, 16-bit
 LoRA, judge on the same card):
@@ -397,5 +406,7 @@ Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
 - **[Y]** and **[frontier model]**: `uv run arl eval --agent frontier`, once a provider and call
   count are agreed.
 - **[Z]**: the `ratio` from `GET /api/v1/costs/comparison` after both evaluations are imported.
+- **If the numbers come from Kaggle:** the bullet says "4-bit", and [Z] says it was "priced at a
+  reference L4 rate; training ran on free Kaggle T4".
 
 None of these is measured yet. The toy numbers above must not fill them.

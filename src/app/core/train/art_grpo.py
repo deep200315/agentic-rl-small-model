@@ -197,7 +197,8 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
             provenance=Provenance.REAL,
             created_at=started,
             model=config.base_model,
-            trainer=f"{ART_VERSION} (GRPO, LoRA)",
+            trainer=f"{ART_VERSION} (GRPO, LoRA"
+            + (" on a 4-bit base, fp16)" if config.load_in_4bit else ")"),
             reward_kind=config.reward,
             config={**config.model_dump(mode="json"), "judge": judge.name},
             final=curve[-1] if curve else None,

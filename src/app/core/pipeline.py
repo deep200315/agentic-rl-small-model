@@ -228,6 +228,10 @@ def gpu_eval_trained(
         model=label,
         trainer="",
         config={"run": run_id, "checkpoint_step": step, "plan": plan.value, "trials": trials},
+        notes=f"cost per resolved ticket priced at {settings.gpu_usd_per_hour} $/h of GPU time "
+        f"({settings.gpu_price_source})"
+        if priced
+        else "unpriced: no GPU price set",
     )
     return write_run(runs_dir(settings) / eval_id, summary, eval_summary=result)
 

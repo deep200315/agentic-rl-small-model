@@ -18,6 +18,9 @@ from app.core.runlog_io import Recorder
 from app.core.train.art_grpo import ArtGRPOConfig, internal_config
 from app.schemas.episode import Episode
 
+# Every number from a 4-bit model says so (Kaggle runs train and serve a 4-bit base).
+BITS = {True: ", 4-bit", False: ""}
+
 
 async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
     config: ArtGRPOConfig,
@@ -47,7 +50,7 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
     endpoint = Endpoint(
         base_url=str(server.base_url), model=model.get_inference_name(), api_key=server.api_key
     )
-    label = f"{name} (step {step})"
+    label = f"{name} (step {step}{BITS[config.load_in_4bit]})"
     agent = OpenAICompatAgent(chat_client(endpoint, settings, recorder, "art-vllm"), label)
     episodes, wall = await asyncio.to_thread(
         evaluate, tasks, lambda t, k: agent, trials=trials, recorder=recorder, arm=label

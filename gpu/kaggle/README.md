@@ -58,13 +58,25 @@ hours.
 
 ## Before a run
 
-- **vastgpu:** only the owner starts a run, through `vastgpu --backend kaggle` (Project 2 is
-  building it). `gpu/vastai.toml` gets the Kaggle stages once that backend's schema exists.
-- **Call budget:** judge calls and evaluation calls count against `ARL_HARD_LIMIT` in
-  `$ARL_RESULTS/llm_ledger.json`. One evaluation is about 492 calls (cap 2,160), and a judge or
-  mix run makes 1,920 judge calls.
-- **Cost:** Kaggle hours are free. Cost per resolved ticket therefore needs a reference rate
-  (`ARL_GPU_USD_PER_HOUR` and `ARL_GPU_PRICE_SOURCE`); without it, evaluations stay unpriced.
+- **vastgpu:** only the owner starts a run, on their go-ahead, through `vastgpu --backend kaggle`
+  (Project 2 is building it). `gpu/vastai.toml` gets the Kaggle stages once that backend's schema exists.
+- **Call budget (approved 2026-11-03):** judge and evaluation calls count against
+  `ARL_HARD_LIMIT` in the cumulative ledger `$ARL_RESULTS/llm_ledger.json`.
+  - Caps: each evaluation at most 2,160 calls (about 492 expected); the judge and mix runs 1,920
+    judge calls each.
+  - `week1` defaults the limit to 4,320: two evaluations.
+  - `week2` defaults it to 12,480: week 1's 4,320 plus 2 × 1,920 plus two more evaluations.
+  - Single stages need `ARL_HARD_LIMIT` set by hand.
+  - These calls cost Kaggle hours, not money. The budget that matters is GPU_PLAN.md's 8 h and
+    12 h.
+- **Judge (approved):** `Qwen/Qwen3-8B-AWQ`, downloaded on Kaggle only.
+- **Cost:** Kaggle hours are free, so cost per resolved ticket uses the owner's reference rate:
+  vast.ai's on-demand L4 24GB median, **$0.42/h** ("vast.ai on-demand median, L4, VASTAI.md live
+  search 2026-11-03"). `stage.sh` sets these as the defaults of `ARL_GPU_USD_PER_HOUR` and
+  `ARL_GPU_PRICE_SOURCE`. Every such number is labelled "priced at a reference L4 rate; training
+  ran on free Kaggle T4".
+- **4-bit:** every Kaggle-derived number says "4-bit". Evaluation labels read
+  `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
 - **Model weights:** download once into a private Kaggle dataset and pass its path as `BASE_MODEL`
   (GPU_PLAN rule 3).
 - **Unconfirmed until the smoke stage runs:**

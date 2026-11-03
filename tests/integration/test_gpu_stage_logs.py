@@ -127,5 +127,9 @@ def test_eval_of_a_trained_checkpoint_writes_an_eval_run_and_a_valid_runlog_run(
     result = json.loads((folder / "eval.json").read_text())
     assert result["role"] == "policy" and result["episodes"] == 6 and result["resolved"] == 6
     assert result["cost_basis"] == "gpu_time" and result["cost_per_resolved_usd"] is not None
+    notes = json.loads((folder / "run.json").read_text())["notes"]
+    assert (
+        notes == "cost per resolved ticket priced at 0.5 $/h of GPU time (reference T4 rate (test))"
+    )
     [run_dir] = (settings.runs_dir / "eval").iterdir()
     assert validate_run(run_dir).ok
