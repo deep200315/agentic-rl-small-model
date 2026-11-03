@@ -24,6 +24,9 @@ die() {
   exit 1
 }
 
+# The session clock starts here: stage.sh reads this, so setup time counts toward the limit.
+[[ -f /tmp/arl-session-start ]] || date +%s >/tmp/arl-session-start
+
 cd "$REPO"
 for sibling in ../04-kaavali ../00-runlog; do
   [[ -d "$sibling" ]] || die "copy $(basename "$sibling") next to this folder first"

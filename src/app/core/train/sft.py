@@ -6,6 +6,7 @@ or calls. The merged model is the starting point for GRPO. GPU only: torch, tran
 trl and datasets come from gpu/setup.sh, never from this project's lock file.
 """
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +47,10 @@ class SFTRunConfig(BaseModel):
     # Unsloth 4-bit base with a LoRA on top (QLoRA-style), for 16 GB cards such as Kaggle's T4.
     load_in_4bit: bool = False
     data: Path = Path(".arl/sft/train.jsonl")
-    out: Path = Path("gpu/results/sft")
+    out: Path = Path("gpu/results/sft")  # checkpoints (out/trainer) and the adapter (out/adapter)
+    # Where the merged 16-bit model goes (default out/merged). Kaggle keeps it in /tmp and
+    # rebuilds it each session from the small adapter, so the saved output stays small.
+    merged_dir: Path | None = None
     epochs: Annotated[float, Field(gt=0)] = 2
     max_steps: int = -1  # > 0 caps the run (the smoke stage)
     learning_rate: Annotated[float, Field(gt=0)] = 1e-4
@@ -76,6 +80,45 @@ def prompt_completion_pairs(record: SFTRecord, render: Render) -> list[dict[str,
 def load_records(path: Path) -> list[SFTRecord]:
     lines = path.read_text(encoding="utf-8").splitlines()
     return [SFTRecord.model_validate_json(line) for line in lines if line.strip()]
+
+
+def merged_path(config: SFTRunConfig) -> Path:
+    return config.merged_dir or config.out / "merged"
+
+
+def point_adapter_at_base(adapter_dir: Path, base_model: str) -> None:
+    """Make a saved LoRA adapter name this session's copy of its base model.
+
+    The adapter records the base path it was trained on; on Kaggle that path can differ between
+    sessions, so a merge in a later session points it at the base it is given.
+    """
+    config_file = adapter_dir / "adapter_config.json"
+    adapter = json.loads(config_file.read_text(encoding="utf-8"))
+    adapter["base_model_name_or_path"] = base_model
+    config_file.write_text(json.dumps(adapter, indent=2) + "\n", encoding="utf-8")
+
+
+def merge_adapter(  # pragma: no cover - needs a GPU
+    base_model: str, adapter_dir: Path, out: Path, *, load_in_4bit: bool, max_length: int
+) -> Path:
+    """Merge a saved LoRA adapter into its base and save a 16-bit model at `out`."""
+    point_adapter_at_base(adapter_dir, base_model)
+    if load_in_4bit:
+        from unsloth import FastLanguageModel
+
+        # Unsloth merges into the 16-bit weights of the base (a 4-bit base cannot take it).
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            str(adapter_dir), max_seq_length=max_length, load_in_4bit=True
+        )
+        model.save_pretrained_merged(str(out), tokenizer, save_method="merged_16bit")
+    else:
+        from peft import AutoPeftModelForCausalLM
+        from transformers import AutoTokenizer
+
+        model = AutoPeftModelForCausalLM.from_pretrained(str(adapter_dir), torch_dtype="auto")
+        model.merge_and_unload().save_pretrained(str(out))
+        AutoTokenizer.from_pretrained(str(adapter_dir)).save_pretrained(str(out))
+    return out
 
 
 def step_control(clock: SessionClock, step_seconds: float) -> tuple[bool, bool]:
@@ -212,12 +255,14 @@ def train_sft(  # pragma: no cover - needs a GPU
         if recorder is not None:
             recorder.run.log("warning", "session_limit", step=int(trainer.state.global_step))
         return None
-    merged = config.out / "merged"
+    adapter = config.out / "adapter"
+    trainer.model.save_pretrained(str(adapter))
+    tokenizer.save_pretrained(str(adapter))
+    merged = merged_path(config)
     if config.load_in_4bit:
-        # A 4-bit base cannot take the LoRA in place: Unsloth dequantizes and merges to 16 bit.
+        # A 4-bit base cannot take the LoRA in place: Unsloth merges into the 16-bit weights.
         trainer.model.save_pretrained_merged(str(merged), tokenizer, save_method="merged_16bit")
     else:
-        trainer.model.save_pretrained(str(config.out / "adapter"))
         trainer.model.merge_and_unload().save_pretrained(str(merged))
         tokenizer.save_pretrained(str(merged))
     write_run(

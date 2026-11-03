@@ -18,8 +18,8 @@ One instance does the whole pipeline, so the base model downloads once:
 | Eval | `bash gpu/stage.sh eval <model> <policy\|baseline>` (`PLAN=full` for all 120 tasks) | `gpu/results/runs/eval-policy-*/` |
 | All | `bash gpu/stage.sh all` | all of the above, in order |
 
-With vastgpu (00-vastgpu): `gpu/vastai.toml` defines the `smoke` and `all` stages. It is a draft
-against vastgpu's schema while that tool is being finished.
+With vastgpu (00-vastgpu): the stages `a100-smoke` and `a100-all` in `gpu/vastai.toml` run these
+two commands; `vastgpu check` validates the file.
 
 ## Before launching
 

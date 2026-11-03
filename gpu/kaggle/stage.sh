@@ -1,43 +1,56 @@
 #!/usr/bin/env bash
 # Kaggle stages: 2x T4 16 GB (fp16, no bf16), 12 h sessions, 30 GPU-hours a week. Run in a GPU
-# session from the repo root after gpu/kaggle/setup.sh (by vastgpu's Kaggle backend or by hand):
+# session from the repo root after gpu/kaggle/setup.sh (vastgpu's Kaggle backend does both):
 #
-#   bash gpu/kaggle/stage.sh smoke           ~15 min: GPU checks, 3 SFT steps, GRPO 1 step then
-#                                            resumed to 2, a 2-task eval; prints the step time
+#   bash gpu/kaggle/stage.sh smoke           ~15 min: GPU checks, 3 SFT steps and the merge, GRPO
+#                                            1 step then resumed to 2, a 2-task eval
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
 #   bash gpu/kaggle/stage.sh grpo REWARD     verifiable (week 1: rollouts on GPU 1) | judge | mix
 #                                            (week 2: training on GPU 0, the judge on GPU 1); resumes
 #   bash gpu/kaggle/stage.sh judge           week 2: the judge on GPU 1, in the background
 #   bash gpu/kaggle/stage.sh eval REWARD [--baseline]
 #                                            the run's newest checkpoint (or SFT only) via ART
-#   bash gpu/kaggle/stage.sh week1           sft, grpo verifiable, evals: run the same command in
+#   bash gpu/kaggle/stage.sh week1           sft, grpo verifiable, evals: the same command in
 #   bash gpu/kaggle/stage.sh week2           every session; finished steps are skipped
 #   bash gpu/kaggle/stage.sh stop            stop the judge this script started
 #
-# Every long step checkpoints at least every 30 minutes and stops itself before
-# ARL_SESSION_STOP_HOURS (10.5) after the session started. A new session resumes it: point
-# RESUME_FROM at the previous session's saved output (on Kaggle, an input under /kaggle/input).
-# Real calls (judge, evaluation) count against ARL_HARD_LIMIT in $RESULTS/llm_ledger.json.
+# Inputs found under /kaggle/input (mounted by vastgpu's datasets / kernel_sources):
+# - weights/qwen3-4b-instruct-2507 and weights/qwen3-8b-awq (the `weights` stage's output);
+#   without them the models come from Hugging Face (BASE_MODEL, JUDGE_MODEL override);
+# - gpu/results-kaggle from an earlier session's output, restored to resume (RESUME_FROM
+#   overrides).
+# Saved output stays small: the SFT adapter, ART's newest LoRA checkpoints and the logs. The
+# merged SFT model (8 GB) is rebuilt in /tmp each session. Every long step checkpoints at least
+# every 30 min and stops itself before ARL_SESSION_STOP_HOURS (10.5) after setup began. Real
+# calls (judge, evaluation) count against ARL_HARD_LIMIT in $RESULTS/llm_ledger.json.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
 
 VENVS="${ARL_VENVS:-/tmp/arl-venvs}"
-if [[ -d /kaggle/working ]]; then
-  RESULTS="${ARL_RESULTS:-/kaggle/working/arl-results}"
-else
-  RESULTS="${ARL_RESULTS:-$REPO/gpu/results-kaggle}"
-fi
-BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}" # or the path of a cached copy
-JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-8B-AWQ}"           # 4-bit AWQ: fits one T4
-JUDGE_FLAGS="${JUDGE_FLAGS:---reasoning-parser qwen3 --default-chat-template-kwargs {\"enable_thinking\":false}}"
+RESULTS="${ARL_RESULTS:-gpu/results-kaggle}"
+MERGED="${ARL_MERGED:-/tmp/arl-merged}"
+INPUT="${KAGGLE_INPUT:-/kaggle/input}"
 ARL="$VENVS/project/bin/arl"
 TRAIN_ARL="$VENVS/train/bin/arl"
 VLLM="$VENVS/vllm/bin/vllm"
 PROFILE=(--profile kaggle-t4)
 
-export ARL_SESSION_STARTED_AT="${ARL_SESSION_STARTED_AT:-$(date +%s)}"
+find_input() { # a directory under $INPUT whose path ends in $1 and holds $2
+  [[ -d "$INPUT" ]] || return 0
+  find "$INPUT" -maxdepth 8 -path "*/$1/$2" 2>/dev/null | head -n 1 | xargs -r dirname
+}
+
+BASE_MODEL="${BASE_MODEL:-$(find_input weights/qwen3-4b-instruct-2507 config.json)}"
+BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}"
+JUDGE_MODEL="${JUDGE_MODEL:-$(find_input weights/qwen3-8b-awq config.json)}"
+JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-8B-AWQ}"
+JUDGE_FLAGS="${JUDGE_FLAGS:---reasoning-parser qwen3 --default-chat-template-kwargs {\"enable_thinking\":false}}"
+RESUME_FROM="${RESUME_FROM:-$(find_input gpu/results-kaggle llm_ledger.json)}"
+
+started="$(cat /tmp/arl-session-start 2>/dev/null || date +%s)"
+export ARL_SESSION_STARTED_AT="${ARL_SESSION_STARTED_AT:-$started}"
 export ARL_DATA_DIR="$RESULTS"
 export ARL_RUNS_DIR="$RESULTS/runlog"
 export ARL_DATABASE_URL="sqlite:///$RESULTS/arl.db"
@@ -58,7 +71,7 @@ die() {
 
 restore() { # the previous session's output, once per session
   mkdir -p "$RESULTS"
-  if [[ -n "${RESUME_FROM:-}" && ! -e "$RESULTS/.restored" ]]; then
+  if [[ -n "$RESUME_FROM" && ! -e "$RESULTS/.restored" ]]; then
     cp -a "$RESUME_FROM/." "$RESULTS/"
     touch "$RESULTS/.restored"
     echo "restored $RESUME_FROM into $RESULTS"
@@ -69,7 +82,7 @@ enough_time() { # minutes needed before starting a step
   local left
   left="$("$ARL" session-left)"
   if ((left < $1 * 60)); then
-    echo "about $((left / 60)) min left in this session: stopping; run the same command in a new session"
+    echo "about $((left / 60)) min left in this session: stopping; run the same stage again"
     return 1
   fi
 }
@@ -79,28 +92,34 @@ finished() { # GRPO run folder whose notes say it finished
 }
 
 sft() {
-  [[ -f "$RESULTS/sft/merged/config.json" ]] && return 0
+  [[ -f "$RESULTS/sft/adapter/adapter_config.json" ]] && return 0
   "$ARL" sft-data --out "$RESULTS/sft/train.jsonl"
   "$TRAIN_ARL" train-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
-    --data "$RESULTS/sft/train.jsonl" --out "$RESULTS/sft"
+    --data "$RESULTS/sft/train.jsonl" --out "$RESULTS/sft" --merged-dir "$MERGED"
+}
+
+merged() { # the merged SFT model in /tmp, rebuilt from the saved adapter when missing
+  [[ -f "$MERGED/config.json" ]] && return 0
+  [[ -f "$RESULTS/sft/adapter/adapter_config.json" ]] || die "run the sft stage first"
+  "$TRAIN_ARL" merge-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
+    --adapter "$RESULTS/sft/adapter" --out "$MERGED"
 }
 
 grpo() { # reward
   finished "$1" && return 0
-  [[ -f "$RESULTS/sft/merged/config.json" ]] || die "run the sft stage first"
+  merged
   local judge=(--judge fake)
   [[ "$1" == verifiable ]] || judge=(--judge llm)
   "$ARL" grpo-plan "${PROFILE[@]}" --reward "$1"
-  "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward "$1" "${judge[@]}" \
-    --base-model "$RESULTS/sft/merged"
+  "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward "$1" "${judge[@]}" --base-model "$MERGED"
 }
 
 evaluate() { # reward [--baseline]
   local marker="$RESULTS/done/eval-$1${2:-}"
   [[ -e "$marker" ]] && return 0
   finished "$1" || die "the grpo $1 run has not finished"
-  "$TRAIN_ARL" eval-trained "${PROFILE[@]}" --reward "$1" --base-model "$RESULTS/sft/merged" \
-    ${2:+"$2"}
+  merged
+  "$TRAIN_ARL" eval-trained "${PROFILE[@]}" --reward "$1" --base-model "$MERGED" ${2:+"$2"}
   mkdir -p "$RESULTS/done" && touch "$marker"
 }
 
@@ -120,42 +139,44 @@ judge() {
 
 stage="${1:-}"
 [[ "$stage" =~ ^(smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
-  sed -n '2,22p' "$0"
+  sed -n '2,25p' "$0"
   exit 2
 }
-restore
+echo "base model: $BASE_MODEL; results: $RESULTS; resume from: ${RESUME_FROM:-nothing}"
 case "$stage" in
   smoke)
-    SMOKE="${SMOKE_DIR:-/tmp/arl-smoke}" # not saved with the output
+    SMOKE="${SMOKE_DIR:-gpu/results-kaggle-smoke}"
+    MERGED="/tmp/arl-smoke-merged"
     export ARL_DATA_DIR="$SMOKE" ARL_RUNS_DIR="$SMOKE/runlog" ARL_LEDGER_PATH="$SMOKE/ledger.json"
     "$VENVS/train/bin/python" -m pytest tests/gpu -q -p no:cacheprovider
     "$ARL" sft-data --out "$SMOKE/sft/train.jsonl"
     "$TRAIN_ARL" train-sft "${PROFILE[@]}" --base-model "$BASE_MODEL" \
-      --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" --max-steps 3
+      --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" --merged-dir "$MERGED" --max-steps 3
     for steps in 1 2; do # the second call resumes from the first one's checkpoint
       "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward verifiable --judge fake --run-id smoke \
-        --base-model "$SMOKE/sft/merged" --steps "$steps" --tasks-per-step 2 --group-size 2
+        --base-model "$MERGED" --steps "$steps" --tasks-per-step 2 --group-size 2
     done
     # 2 tasks x 1 trial: at most 36 calls (3 customer turns x 6 agent steps each), on this GPU.
     ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-36}" "$TRAIN_ARL" eval-trained "${PROFILE[@]}" \
-      --run-id smoke --base-model "$SMOKE/sft/merged" --limit 2 --trials 1
+      --run-id smoke --base-model "$MERGED" --limit 2 --trials 1
     grep -h '"event":"train_step"' "$SMOKE"/runlog/grpo/*/run.log |
       sed -n 's/.*"step_seconds":\([0-9.]*\).*/smoke GRPO step: \1 s for 4 episodes (a full step has 48)/p'
     ;;
-  sft) enough_time 45 && sft ;;
+  sft) restore && enough_time 45 && sft ;;
   grpo)
     [[ "${2:-}" =~ ^(verifiable|judge|mix)$ ]] || die "usage: stage.sh grpo verifiable|judge|mix"
-    enough_time 30 && grpo "$2"
+    restore && enough_time 30 && grpo "$2"
     ;;
   judge) judge ;;
   eval)
     [[ "${2:-}" =~ ^(verifiable|judge|mix)$ ]] || die "usage: stage.sh eval REWARD [--baseline]"
-    enough_time 30 && evaluate "$2" "${3:-}"
+    restore && enough_time 30 && evaluate "$2" "${3:-}"
     ;;
   week1)
     # Approved caps (2026-11-03), on the cumulative ledger in $RESULTS: two evaluations of at
     # most 2,160 calls each (30 tasks x 4 trials x 18 calls).
     export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-4320}"
+    restore
     enough_time 45 && sft
     enough_time 30 && grpo verifiable
     finished verifiable || exit 0 # stopped for the session limit; the next session resumes
@@ -166,6 +187,7 @@ case "$stage" in
     # Week 1's 4,320, plus 1,920 judge calls for each of the judge and mix runs and two more
     # evaluations of at most 2,160 calls each.
     export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-12480}"
+    restore
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null || judge
     for reward in judge mix; do
       enough_time 30 && grpo "$reward"

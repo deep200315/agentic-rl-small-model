@@ -289,9 +289,15 @@ LoRA, judge on the same card):
 | `bash gpu/stage.sh smoke` | 5 SFT steps and 2 tiny GRPO steps, to check the install |
 | `bash gpu/stage.sh all` | SFT, then GRPO with each reward, then evaluation of base, SFT-only and the three trained models |
 
-`gpu/vastai.toml` defines the vast.ai stages for the shared `vastgpu` tool. The Kaggle stages
-follow once its Kaggle backend exists. Results load with
-`uv run arl import <results>/runs/*`. Details are in [gpu/README.md](gpu/README.md).
+`gpu/vastai.toml` holds both sets of stages for the shared `vastgpu` tool (0.4.0), and `vastgpu
+check` validates it.
+
+- **Kaggle:** `weights` (CPU), `smoke`, `week1`, `week1-resume`, `week2`, `week2-resume`, under
+  user `deepthanushk`.
+- **vast.ai:** `a100-smoke`, `a100-all`.
+
+Results load with `uv run arl import <results>/runs/*`. Details are in
+[gpu/kaggle/README.md](gpu/kaggle/README.md) and [gpu/README.md](gpu/README.md).
 
 ## Kaavali dependency
 

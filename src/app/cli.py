@@ -33,6 +33,7 @@ from app.core.runlog_io import provider_error
 from app.core.secret_scan import known_values, scan, tracked_files
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
+from app.core.train.sft import merge_adapter
 from app.db.session import create_db_engine, init_db, session_factory
 from app.schemas.reward import RewardKind
 from app.schemas.run import EvalRole
@@ -182,15 +183,44 @@ def train_sft_cmd(
     data: Path = Path("gpu/results/sft/train.jsonl"),
     out: Path = Path("gpu/results/sft"),
     max_steps: Annotated[int, typer.Option(help="> 0 caps the run (smoke test)")] = -1,
+    merged_dir: Annotated[
+        Path | None, typer.Option(help="Where the merged model goes (default OUT/merged)")
+    ] = None,
 ) -> None:
     """GPU: SFT for format (LoRA), then the merged model; rerun the same command to resume."""
     settings = _settings()
-    config = sft_config(profile, base_model=base_model, data=data, out=out, max_steps=max_steps)
+    config = sft_config(
+        profile,
+        base_model=base_model,
+        data=data,
+        out=out,
+        max_steps=max_steps,
+        merged_dir=merged_dir,
+    )
     merged = gpu_sft(settings, config)
     if merged is None:
         typer.echo("stopped before the session limit; run the same command again to resume")
     else:
         typer.echo(f"merged model: {merged}")
+
+
+@app.command("merge-sft")
+def merge_sft_cmd(
+    adapter: Annotated[Path, typer.Option(help="The SFT adapter (OUT/adapter)")],
+    out: Annotated[Path, typer.Option(help="Where the merged 16-bit model goes")],
+    profile: ProfileOpt = GPUProfile.A100,
+    base_model: BaseOpt = "Qwen/Qwen3-4B-Instruct-2507",
+) -> None:
+    """GPU: rebuild the merged SFT model from its adapter (each Kaggle session does this)."""
+    config = sft_config(profile, base_model=base_model)
+    merged = merge_adapter(
+        base_model,
+        adapter,
+        out,
+        load_in_4bit=config.load_in_4bit,
+        max_length=config.max_length,
+    )
+    typer.echo(f"merged model: {merged}")
 
 
 @app.command("train-grpo")

@@ -19,3 +19,4 @@ gpu/.venv-*/
 htmlcov/
 runs/
 gpu/results-kaggle/
+gpu/results-kaggle-smoke/

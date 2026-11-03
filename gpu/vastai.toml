@@ -1,20 +1,120 @@
-# Stages for the shared `vastgpu` tool (00-vastgpu). DRAFT: written against vastgpu's schema in
-# 00-vastgpu/src/vastgpu/schemas/project.py while its README is still being written; recheck
-# with `vastgpu check` once it is released. Only the owner rents (see VASTAI.md, "Spend rule").
+# Stages for the shared `vastgpu` tool (00-vastgpu, 0.4.0). Only the owner starts a run.
 #
-# max_hours is the watchdog's hard stop, not an estimate of how long a stage takes.
+# Kaggle (primary, GPU_PLAN.md): free 2x T4, Kaggle username deepthanushk. In order:
+#   weights        CPU session, no GPU quota: the approved weights into this kernel's output.
+#                  `vastgpu push` and `status` only, never `pull` or `run-all` (about 14 GB
+#                  would come down to the Mac).
+#   smoke          the 15-minute check before any long run
+#   week1          SFT, GRPO with the verifiable reward, evaluations (8 h budget)
+#   week1-resume   only if week1 stopped for the session limit; resumes from week1's output
+#   week2          GRPO with the judge and mix rewards, evaluations (about 12 h budget). It
+#                  resumes from week1's output; if week1-resume ran, change its kernel_sources
+#                  to that kernel.
+#   week2-resume   only if week2 stopped for the session limit
+# vast.ai (fallback): a100-smoke, then a100-all, on one rented A100/H100 80GB.
+#
+# max_hours / timeout_hours are hard stops, not estimates. The Kaggle stages stop themselves
+# at 10.5 h after setup began (ARL_SESSION_STOP_HOURS), before Kaggle's 12 h limit.
 
 project = "agentic-rl-small-model"
 remote_dir = "/workspace/08-agentic-rl-small-model"
 
-# Kaavali (Project 4) is this project's path dependency (../04-kaavali).
+# The path dependencies (../04-kaavali, ../00-runlog) unpack next to the project.
 [[extra_repo]]
 path = "../04-kaavali"
 remote_dir = "/workspace/04-kaavali"
 
+[[extra_repo]]
+path = "../00-runlog"
+remote_dir = "/workspace/00-runlog"
+
+[[stage]]
+name = "weights"
+description = "CPU session: download Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output"
+backend = "kaggle"
+machine_shape = "cpu"
+enable_internet = true
+timeout_hours = 1.0
+setup = "true"
+run = "bash gpu/kaggle/weights.sh"
+
 [[stage]]
 name = "smoke"
-description = "5 SFT steps, then 2 tiny GRPO steps with the Qwen3-8B judge up: checks the install and GPU memory"
+description = "15-minute Kaggle check: GPU APIs, 3 SFT steps and the merge, GRPO resumed, a 2-task eval"
+backend = "kaggle"
+machine_shape = "NvidiaTeslaT4"
+enable_internet = true
+timeout_hours = 1.0
+setup = "bash gpu/kaggle/setup.sh"
+run = "bash gpu/kaggle/stage.sh smoke"
+results = ["gpu/results-kaggle-smoke"]
+after_pull = "uv run runlog validate-all gpu/results-kaggle-smoke/runlog"
+kernel_sources = ["deepthanushk/vastgpu-agentic-rl-small-model-weights"]
+
+[[stage]]
+name = "week1"
+description = "SFT, then GRPO with the verifiable reward (rollouts on the second T4), then evaluations"
+backend = "kaggle"
+machine_shape = "NvidiaTeslaT4"
+enable_internet = true
+timeout_hours = 11.5
+setup = "bash gpu/kaggle/setup.sh"
+run = "bash gpu/kaggle/stage.sh week1"
+results = ["gpu/results-kaggle"]
+after_pull = "uv run runlog validate-all gpu/results-kaggle/runlog"
+kernel_sources = ["deepthanushk/vastgpu-agentic-rl-small-model-weights"]
+
+[[stage]]
+name = "week1-resume"
+description = "Resume week1 from its saved output after a session limit"
+backend = "kaggle"
+machine_shape = "NvidiaTeslaT4"
+enable_internet = true
+timeout_hours = 11.5
+setup = "bash gpu/kaggle/setup.sh"
+run = "bash gpu/kaggle/stage.sh week1"
+results = ["gpu/results-kaggle"]
+after_pull = "uv run runlog validate-all gpu/results-kaggle/runlog"
+kernel_sources = [
+    "deepthanushk/vastgpu-agentic-rl-small-model-weights",
+    "deepthanushk/vastgpu-agentic-rl-small-model-week1",
+]
+
+[[stage]]
+name = "week2"
+description = "GRPO with the judge and mix rewards (Qwen3-8B-AWQ judge on the second T4), then evaluations"
+backend = "kaggle"
+machine_shape = "NvidiaTeslaT4"
+enable_internet = true
+timeout_hours = 11.5
+setup = "JUDGE=1 bash gpu/kaggle/setup.sh"
+run = "bash gpu/kaggle/stage.sh week2"
+results = ["gpu/results-kaggle"]
+after_pull = "uv run runlog validate-all gpu/results-kaggle/runlog"
+kernel_sources = [
+    "deepthanushk/vastgpu-agentic-rl-small-model-weights",
+    "deepthanushk/vastgpu-agentic-rl-small-model-week1",
+]
+
+[[stage]]
+name = "week2-resume"
+description = "Resume week2 from its saved output after a session limit"
+backend = "kaggle"
+machine_shape = "NvidiaTeslaT4"
+enable_internet = true
+timeout_hours = 11.5
+setup = "JUDGE=1 bash gpu/kaggle/setup.sh"
+run = "bash gpu/kaggle/stage.sh week2"
+results = ["gpu/results-kaggle"]
+after_pull = "uv run runlog validate-all gpu/results-kaggle/runlog"
+kernel_sources = [
+    "deepthanushk/vastgpu-agentic-rl-small-model-weights",
+    "deepthanushk/vastgpu-agentic-rl-small-model-week2",
+]
+
+[[stage]]
+name = "a100-smoke"
+description = "vast.ai fallback: 5 SFT steps, then 2 tiny GRPO steps with the Qwen3-8B judge up: checks the install and GPU memory"
 gpu_names = ["H100_SXM", "A100_SXM4"]
 num_gpus = 1
 min_gpu_ram_gb = 80
@@ -29,8 +129,8 @@ extra_query = ["reliability>0.98", "verified=true"]
 # Makes 8 real judge calls (self-hosted): ARL_HARD_LIMIT >= 8 at launch.
 
 [[stage]]
-name = "all"
-description = "SFT, GRPO with the three rewards, then eval of base, SFT and the three trained models"
+name = "a100-all"
+description = "vast.ai fallback: SFT, GRPO with the three rewards, then eval of base, SFT and the three trained models"
 gpu_names = ["H100_SXM", "A100_SXM4"]
 num_gpus = 1
 min_gpu_ram_gb = 80
@@ -45,4 +145,5 @@ extra_query = ["reliability>0.98", "verified=true"]
 
 [stage.env]
 ARL_GPU_USD_PER_HOUR = "{dph}"
+ARL_GPU_PRICE_SOURCE = "vast.ai instance {instance_id} dph via vastgpu, {date}"
 # ARL_HARD_LIMIT is the agreed count of real calls (judge + evaluation); set it at launch.

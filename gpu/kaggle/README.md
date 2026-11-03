@@ -23,17 +23,37 @@ hours.
 
 ## Stages
 
-| Stage | Command | Estimate | Notes |
+The owner runs them through vastgpu (0.4.0), one at a time, in this order.
+`gpu/vastai.toml` holds the stages; their kernels are `deepthanushk/vastgpu-agentic-rl-small-model-<stage>`.
+
+```bash
+VG="uv run --project ../00-vastgpu vastgpu"
+```
+
+```bash
+VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
+```
+
+| vastgpu stage | What runs | Estimate | Notes |
 | --- | --- | --- | --- |
-| Setup | `bash gpu/kaggle/setup.sh` | 0.2–0.3 h per session | uv-managed Python 3.12 (Kaggle's image is 3.13); venvs in `/tmp`, so they are rebuilt each session |
-| Smoke | `bash gpu/kaggle/stage.sh smoke` | ~0.25 h | `pytest tests/gpu`, 3 SFT steps with the 16-bit merge, GRPO 1 step then resumed to 2, a 2-task eval; output in `/tmp`, not saved |
-| SFT | `stage.sh sft` | 0.3–0.5 h | 72 conversations, about 290 turns, 2 epochs, effective batch 16; the merge downloads the 16-bit model once (8 GB) |
-| GRPO, verifiable | `stage.sh grpo verifiable` | 3–4 h | 40 steps; my guess is 4–6 min per step |
-| Eval | `stage.sh eval verifiable` and `stage.sh eval verifiable --baseline` | ~0.5 h | 2 × 120 episodes (30 tasks × 4 trials) |
-| Week 1 | `bash gpu/kaggle/stage.sh week1` in each session | **≈ 4.5–6 h of the 8 h** | SFT, then GRPO verifiable, then the two evals; finished steps are skipped |
-| Judge | `stage.sh judge` (week 2) | 0.2 h per session | vLLM 0.25.1 on GPU 1 (`JUDGE=1 bash gpu/kaggle/setup.sh`) |
-| GRPO, judge and mix | `stage.sh grpo judge` and `stage.sh grpo mix` | 4–5 h each | shared mode on GPU 0, plus 1,920 judge calls each |
-| Week 2 | `bash gpu/kaggle/stage.sh week2` in each session | **≈ 9.5–11.5 h of the ~12 h** | judge, then GRPO judge and its eval, then GRPO mix and its eval |
+| `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
+| `smoke` | `setup.sh`, then `stage.sh smoke` | ~0.25 h + setup | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval |
+| `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
+| `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
+| `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |
+| `week2-resume` | the same, from week2's output | the rest | only if week2 stopped for the session limit |
+
+- **What `pull` brings back:** `gpu/results-kaggle` (or `-smoke`): the SFT adapter, ART's newest 3
+  LoRA checkpoints per run, the run folders, the runlog records and the ledger. That is small: the
+  merged 8 GB SFT model is rebuilt in `/tmp` each session from the adapter (`arl merge-sft`).
+  After the pull, `runlog validate-all` checks every session's records.
+- **Finding inputs:** the stage script finds the weights and the previous session's results under
+  `/kaggle/input` by name, because Kaggle doesn't document where it mounts them. Without the
+  `weights` output it downloads from Hugging Face instead (`BASE_MODEL`, `JUDGE_MODEL` and
+  `RESUME_FROM` override).
+- **Setup time** counts toward the session clock, which starts when `setup.sh` begins.
+- **If week1 needed `week1-resume`,** point `week2`'s `kernel_sources` at that kernel before
+  pushing.
 
 ## Sessions, checkpoints and resume
 
@@ -77,8 +97,8 @@ hours.
   ran on free Kaggle T4".
 - **4-bit:** every Kaggle-derived number says "4-bit". Evaluation labels read
   `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
-- **Model weights:** download once into a private Kaggle dataset and pass its path as `BASE_MODEL`
-  (GPU_PLAN rule 3).
+- **Model weights:** downloaded once, by the `weights` CPU stage, into its kernel output; the GPU
+  stages mount it (GPU_PLAN rule 3). A private dataset path in `BASE_MODEL` works too.
 - **Unconfirmed until the smoke stage runs:**
   - ART 0.5.23 on T4: issues #176 and #344 were on older versions.
   - Its cu129 vLLM runtime with Kaggle's driver.

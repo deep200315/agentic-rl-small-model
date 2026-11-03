@@ -1,5 +1,7 @@
 """The GPU trainers' pure parts: SFT pairs, the recording agent, ART's message list, run size."""
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,7 +14,14 @@ from app.core.train.art_agent import RecordingAgent, messages_and_choices, to_op
 from app.core.train.art_grpo import ArtGRPOConfig
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
-from app.core.train.sft import prompt_completion_pairs, resolve_precision, step_control
+from app.core.train.sft import (
+    SFTRunConfig,
+    merged_path,
+    point_adapter_at_base,
+    prompt_completion_pairs,
+    resolve_precision,
+    step_control,
+)
 from app.schemas.reward import RewardKind
 
 
@@ -161,3 +170,20 @@ def test_a100_profile_keeps_the_single_card_defaults() -> None:
         False,
         0.5,
     )
+
+
+def test_a_saved_adapter_is_pointed_at_this_sessions_base(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        '{"base_model_name_or_path": "/kaggle/input/old/path", "r": 8}'
+    )
+    point_adapter_at_base(adapter, "/kaggle/input/new/qwen3-4b-instruct-2507")
+    saved = json.loads((adapter / "adapter_config.json").read_text())
+    assert saved == {"base_model_name_or_path": "/kaggle/input/new/qwen3-4b-instruct-2507", "r": 8}
+
+
+def test_the_merged_model_goes_to_its_own_folder_when_one_is_given(tmp_path: Path) -> None:
+    assert merged_path(SFTRunConfig(out=tmp_path / "sft")) == tmp_path / "sft" / "merged"
+    elsewhere = SFTRunConfig(out=tmp_path / "sft", merged_dir=tmp_path / "tmp-merged")
+    assert merged_path(elsewhere) == tmp_path / "tmp-merged"
