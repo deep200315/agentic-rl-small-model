@@ -115,7 +115,8 @@ def test_smoke_makes_exactly_one_call_and_saves_no_key(
     assert len(posts) == 1
     assert posts[0]["url"] == "https://example.openai.azure.com/openai/v1/chat/completions"
     assert posts[0]["json"]["model"] == "gpt-4o"
-    assert posts[0]["headers"]["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert posts[0]["headers"]["api-key"] == FAKE_KEY  # Azure's key header, not Bearer
+    assert posts[0]["json"]["max_tokens"] == 512 and posts[0]["json"]["temperature"] == 0.0
     saved = (azure_file.parent / "data" / "frontier" / "smoke-gpt4o.json").read_text()
     assert json.loads(saved)["verify_call_correct"] is True
     assert FAKE_KEY not in saved and FAKE_KEY not in result.output
@@ -127,3 +128,15 @@ def test_frontier_deployment_setting_points_eval_at_the_azure_deployment(azure_f
     settings = Settings(frontier_deployment=AzureDeployment.SOL, azure_env_file=azure_file)
     agent = frontier_agent(settings)
     assert agent.name == "gpt-6.1-sol"
+
+
+def test_sol_and_luna_are_called_as_reasoning_deployments(
+    azure_file: Path, posts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARL_HARD_LIMIT", "1")
+    get_settings.cache_clear()
+    result = run("frontier", "smoke", "sol")
+    assert result.exit_code == 0, result.output
+    body = posts[0]["json"]
+    assert body["model"] == "gpt-6.1-sol" and body["max_completion_tokens"] == 2048
+    assert "max_tokens" not in body and "temperature" not in body

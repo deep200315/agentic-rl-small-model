@@ -100,6 +100,20 @@ def azure_target(env: AzureEnv, deployment: AzureDeployment) -> AzureTarget:
     return AzureTarget(deployment=deployment, base_url=base, api_key=key, model=model)
 
 
+# Reasoning deployments reject `max_tokens` and `temperature` (HTTP 400); Kaavali's
+# Endpoint(reasoning=True) sends `max_completion_tokens` instead, which also has to cover the
+# model's hidden reasoning, so they get a larger completion budget.
+REASONING = frozenset({AzureDeployment.LUNA, AzureDeployment.SOL})
+MAX_TOKENS = 512
+REASONING_MAX_TOKENS = 2048
+
+
+def chat_agent(endpoint: Endpoint, settings: Settings) -> OpenAICompatAgent:
+    max_tokens = REASONING_MAX_TOKENS if endpoint.reasoning else MAX_TOKENS
+    client = ChatClient(endpoint, budget(settings))
+    return OpenAICompatAgent(client, endpoint.model, max_tokens=max_tokens)
+
+
 def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
     target = azure_target(load_azure(settings.azure_env_file), deployment)
     if target.missing:
@@ -108,7 +122,9 @@ def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
     return Endpoint(
         base_url=target.base_url,
         model=target.model,
-        api_key=target.api_key.get_secret_value(),
+        api_key=target.api_key,
+        auth="api-key",  # Azure's header for API keys
+        reasoning=deployment in REASONING,
         timeout_s=settings.request_timeout_s,
         usd_per_m_prompt=settings.frontier_usd_per_m_prompt,
         usd_per_m_completion=settings.frontier_usd_per_m_completion,
@@ -240,13 +256,13 @@ def smoke_conversation() -> tuple[Task, list[Message]]:
 def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
     """Exactly one real call through the budgeted client (needs ARL_HARD_LIMIT room for it)."""
     task, messages = smoke_conversation()
-    client = ChatClient(azure_endpoint(settings, deployment), budget(settings))
-    reply = OpenAICompatAgent(client, client.endpoint.model).respond(messages, tool_specs())
+    agent = chat_agent(azure_endpoint(settings, deployment), settings)
+    reply = agent.respond(messages, tool_specs())
     expected = task.expected_actions[0]
     calls = reply.message.tool_calls
     return SmokeResult(
         deployment=deployment,
-        model=client.endpoint.model,
+        model=agent.name,
         task_id=task.id,
         tool_calls=[c.name for c in calls],
         verify_call_correct=bool(calls)

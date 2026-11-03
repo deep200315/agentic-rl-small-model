@@ -27,7 +27,7 @@ def make_client(
     endpoint = Endpoint(
         base_url=base_url,
         model=model,
-        api_key=api_key.get_secret_value() if api_key else None,
+        api_key=api_key,
         timeout_s=settings.request_timeout_s,
     )
     return ChatClient(endpoint, budget(settings))

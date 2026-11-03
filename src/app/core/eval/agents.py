@@ -13,7 +13,7 @@ from app.core.env.kaavali import (
     Task,
 )
 from app.core.eval.client import ConfigError, budget, make_client
-from app.core.eval.frontier import azure_endpoint
+from app.core.eval.frontier import azure_endpoint, chat_agent
 from app.core.rewards.judge import Judge, KeywordJudge, LLMJudge
 
 
@@ -29,18 +29,16 @@ class CustomerChoice(StrEnum):
 
 def frontier_agent(settings: Settings) -> OpenAICompatAgent:
     if settings.frontier_deployment is not None:
-        endpoint = azure_endpoint(settings, settings.frontier_deployment)
-        return OpenAICompatAgent(ChatClient(endpoint, budget(settings)), endpoint.model)
+        return chat_agent(azure_endpoint(settings, settings.frontier_deployment), settings)
     if not settings.frontier_base_url or not settings.frontier_model:
         raise ConfigError(
             "set ARL_FRONTIER_DEPLOYMENT (an Azure deployment) or ARL_FRONTIER_BASE_URL and "
             "ARL_FRONTIER_MODEL first"
         )
-    key = settings.frontier_api_key
     endpoint = Endpoint(
         base_url=settings.frontier_base_url,
         model=settings.frontier_model,
-        api_key=key.get_secret_value() if key else None,
+        api_key=settings.frontier_api_key,
         timeout_s=settings.request_timeout_s,
         usd_per_m_prompt=settings.frontier_usd_per_m_prompt,
         usd_per_m_completion=settings.frontier_usd_per_m_completion,
