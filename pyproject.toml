@@ -1,0 +1,68 @@
+[project]
+name = "agentic-rl-small-model"
+version = "0.1.0"
+description = "Train a small open model with GRPO on a multi-turn tool-use support task and compare it with a frontier API model on cost per resolved ticket."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Deeptanush Kapaka" }]
+dependencies = [
+    # Kaavali (Project 4) owns the banking domain, tasks, tools and task checks.
+    # Editable path dependency for now; switch to the published package (`kaavali>=0.1`)
+    # once it is on PyPI (see README, "Kaavali dependency").
+    "kaavali",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "sqlalchemy>=2.0.36",
+    "typer>=0.15",
+    "httpx>=0.28",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+arl = "app.cli:app"
+
+[tool.uv.sources]
+kaavali = { path = "../04-kaavali", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-PyYAML>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+packages = ["app"]
+
+[[tool.mypy.overrides]]
+# GPU-only trainer libraries, installed only by gpu/setup.sh.
+module = ["art.*", "unsloth.*", "trl.*", "peft.*", "datasets.*", "transformers.*", "torch.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore:.*click.utils.get_.*_stream.*:DeprecationWarning"]
