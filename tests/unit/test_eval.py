@@ -4,7 +4,14 @@ import pytest
 
 from app.core.env.kaavali import Agent, LanguageMode, Provenance, ScriptedAgent, Task
 from app.core.env.split import Split, split_tasks
-from app.core.eval.metrics import CostModel, evaluate, summarize, task_bootstrap
+from app.core.eval.metrics import (
+    CostModel,
+    clopper_pearson,
+    evaluate,
+    summarize,
+    task_bootstrap,
+    tasks_all_passed,
+)
 from app.schemas.episode import Episode
 from app.schemas.run import CostBasis, EvalRole, EvalSummary
 
@@ -125,3 +132,58 @@ def test_task_bootstrap_cis_are_deterministic_and_bracket_the_estimate(
         make_episode(task_id=f"t{t}", trial=k, passed=True) for t in range(3) for k in range(2)
     ]
     assert task_bootstrap(perfect, [2]) == ((1.0, 1.0), {2: (1.0, 1.0)})
+
+
+def test_pass_k_matches_the_hand_computed_estimator(make_episode: EpisodeFactory) -> None:
+    """One task, 2 of 4 trials pass: pass^1 = 2/4, pass^2 = C(2,2)/C(4,2) = 1/6, pass^3 = 0."""
+    episodes = [make_episode(task_id="t", trial=k, passed=k < 2) for k in range(4)]
+    result = summarize(
+        episodes,
+        run_id="eval-test",
+        role=EvalRole.POLICY,
+        agent="test",
+        model="test",
+        provenance=Provenance.FAKE,
+        trials=4,
+        wall_seconds=0.0,
+        cost=CostModel(),
+    )
+    assert result.pass_k == pytest.approx({1: 0.5, 2: 1 / 6, 3: 0.0, 4: 0.0})
+    assert tasks_all_passed(episodes) == (0, 1)
+
+
+def test_summarize_of_no_episodes_is_empty_not_an_error() -> None:
+    result = summary([], CostModel())
+    assert (result.episodes, result.resolved, result.success_rate) == (0, 0, 0.0)
+    assert result.pass_k == {} and result.success_ci is None
+
+
+@pytest.mark.parametrize(
+    ("successes", "n", "expected"),
+    [
+        (5, 10, (0.187086, 0.812914)),  # the textbook example (R: binom.test(5, 10))
+        (30, 30, (0.025 ** (1 / 30), 1.0)),  # all pass: lower = (alpha/2)^(1/n) = 88.4%
+        (0, 30, (0.0, 1 - 0.025 ** (1 / 30))),  # none pass: the mirror image
+        (1, 1, (0.025, 1.0)),
+        (116, 120, (0.916851, 0.990844)),
+    ],
+)
+def test_clopper_pearson_matches_hand_checked_intervals(
+    successes: int, n: int, expected: tuple[float, float]
+) -> None:
+    assert clopper_pearson(successes, n) == pytest.approx(expected, abs=1e-6)
+
+
+def test_clopper_pearson_is_symmetric_and_rejects_impossible_counts() -> None:
+    low, high = clopper_pearson(7, 20)
+    assert clopper_pearson(13, 20) == pytest.approx((1 - high, 1 - low))
+    for successes, n in [(-1, 5), (6, 5), (0, 0)]:
+        with pytest.raises(ValueError):
+            clopper_pearson(successes, n)
+
+
+def test_tasks_all_passed_counts_tasks_not_episodes(
+    two_tasks_three_trials: list[Episode],
+) -> None:
+    assert tasks_all_passed(two_tasks_three_trials) == (1, 2)
+    assert tasks_all_passed([]) == (0, 0)

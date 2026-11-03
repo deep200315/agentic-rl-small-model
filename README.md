@@ -14,7 +14,13 @@ the task checks failed, and saves them as examples.
 > rollout loop, metrics, API and dashboard run here, with a toy policy and a fake judge. Those
 > numbers check that the pipeline works; they say nothing about any model. The GPU stages (SFT,
 > GRPO with ART, vLLM serving, evaluation) are ready to launch from `gpu/` and have not been run,
-> so no model number appears anywhere in this repo.
+> so no trained-model number appears anywhere in this repo yet. The frontier model's numbers are
+> measured.
+
+**Scorecard: [EVALS.md](EVALS.md).** It lists every measured number with its 95% CI, n, date and
+runlog run id, says what is not measured yet and what that needs, and gives the commands to
+reproduce each number. `make eval-gate` recomputes them all, with no calls, and checks them
+against `evals/thresholds.yaml`.
 
 ## Quick start
 
@@ -424,7 +430,14 @@ make check
 - type checks (`mypy --strict`, `tsc`);
 - the tests with an 80% coverage floor on `src/app/core`;
 - the secret scan;
-- `runlog validate-all results`.
+- `runlog validate-all results`;
+- the eval gate, `make eval-gate` ([EVALS.md](EVALS.md)). It re-scores the committed frontier and
+  toy runs with today's Kaavali checks, reruns the offline evals and the leakage checks, and fails
+  on any value outside `evals/thresholds.yaml`. It takes about 20 s.
+
+CI (`.github/workflows/gate.yml`) runs `make check` on every pull request and every push to
+main. It checks out the three sibling repositories next to this one, with Kaavali pinned to the
+commit the gate's numbers were measured with.
 
 It passes from a fresh clone, as long as `04-kaavali`, `00-runlog` and `00-vastgpu` are cloned
 next to this folder. `make test`
@@ -434,9 +447,9 @@ The tests live in one folder per marker (ENGINEERING.md §12); the marker comes 
 
 | marker | folder | what | tests |
 | --- | --- | --- | ---: |
-| unit | `tests/unit/` | one piece in process | 82 |
-| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary | 31 |
-| e2e | `tests/e2e/` | the `arl` command line end to end, including the experiment logs it leaves | 24 |
+| unit | `tests/unit/` | one piece in process, including every eval metric on hand-checked examples | 114 |
+| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary | 35 |
+| e2e | `tests/e2e/` | the `arl` command line end to end, including the experiment logs it leaves | 25 |
 | live | `tests/live/` | real Azure calls; only with `--live`, never in `make test` | 2 |
 | gpu | `tests/gpu/` | the ART and TRL names the GPU stages use; skipped without CUDA | 3 |
 
@@ -448,7 +461,7 @@ The tests live in one folder per marker (ENGINEERING.md §12); the marker comes 
 - **Secrets:** `arl secret-scan` looks in tracked files and local run outputs. It checks for the
   values in `.env.azure`, endpoint hosts included, and for common key shapes, and it reports file
   names only. A canary test runs the same check against the real values in memory.
-- **Coverage:** 96.8% of `src/app/core` today (96.7% from a fresh clone, where the canary skips). The two GPU-only training functions are excluded;
+- **Coverage:** 97.3% of `src/app/core` today. The two GPU-only training functions are excluded;
   `tests/gpu/` checks their library calls on the GPU host.
 
 `make run` starts the API on :8008 and `make web` starts the dashboard dev server on :5108.
@@ -472,4 +485,10 @@ Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
 - **If the numbers come from Kaggle:** the bullet says "4-bit", and [Z] says it was "priced at a
   reference L4 rate; training ran on free Kaggle T4".
 
-None of these is measured yet. The toy numbers above must not fill them.
+Each placeholder traces to a row in [EVALS.md](EVALS.md):
+
+- [Y] and [frontier model] come from R1;
+- [N] and [X] will come from T1;
+- [Z] will come from C1 ÷ C2.
+
+Only [Y] is measured. The toy numbers above must not fill the others.

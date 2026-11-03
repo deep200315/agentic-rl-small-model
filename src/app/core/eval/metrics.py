@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from math import comb
+from math import comb, exp, lgamma, log
 from statistics import fmean
 
 from app.core.env.environment import CustomerFactory, run_episode
@@ -87,6 +87,53 @@ def task_bootstrap(
         return low, high
 
     return interval(success), {k: interval(v) for k, v in pass_k.items()}
+
+
+def _binomial_cdf(k: int, n: int, p: float) -> float:
+    """P(X <= k) for X ~ Binomial(n, p), summed in log space so large n does not overflow."""
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    lp, lq = log(p), log(1 - p)
+    return sum(
+        exp(lgamma(n + 1) - lgamma(i + 1) - lgamma(n - i + 1) + i * lp + (n - i) * lq)
+        for i in range(k + 1)
+    )
+
+
+def clopper_pearson(successes: int, n: int, level: float = 0.95) -> tuple[float, float]:
+    """The exact (Clopper-Pearson) two-sided CI for a binomial rate.
+
+    Unlike the bootstrap it does not collapse at 0% or 100%: with every one of n successes the
+    lower bound is ((1 - level) / 2) ** (1 / n), 88.4% for 30 of 30. Found by bisection on the
+    binomial tail, so no SciPy is needed.
+    """
+    if not 0 <= successes <= n or n == 0:
+        raise ValueError(f"need 0 <= successes <= n and n > 0, got {successes} of {n}")
+    tail = (1 - level) / 2
+
+    def solve(f: Callable[[float], float]) -> float:  # f rises from <0 to >0 on [0, 1]
+        low, high = 0.0, 1.0
+        for _ in range(100):
+            mid = (low + high) / 2
+            low, high = (mid, high) if f(mid) < 0 else (low, mid)
+        return (low + high) / 2
+
+    # lower: P(X >= successes | p) = tail; upper: P(X <= successes | p) = tail.
+    lower = (
+        0.0 if successes == 0 else solve(lambda p: 1 - _binomial_cdf(successes - 1, n, p) - tail)
+    )
+    upper = 1.0 if successes == n else solve(lambda p: tail - _binomial_cdf(successes, n, p))
+    return lower, upper
+
+
+def tasks_all_passed(episodes: Sequence[Episode]) -> tuple[int, int]:
+    """(tasks whose every trial passed, tasks): the count behind pass^k at k = trials."""
+    outcomes: dict[str, list[bool]] = defaultdict(list)
+    for e in episodes:
+        outcomes[e.task_id].append(e.checks.passed)
+    return sum(all(v) for v in outcomes.values()), len(outcomes)
 
 
 def summarize(

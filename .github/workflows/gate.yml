@@ -1,0 +1,54 @@
+# Everything `make check` runs, on every pull request and push to main: lint, types, tests with
+# the coverage floor, the secret scan, the committed experiment logs and the eval gate
+# (EVALS.md; it fails on any value outside evals/thresholds.yaml).
+#
+# Kaavali, runlog and vastgpu are path dependencies (../04-kaavali, ../00-runlog,
+# ../00-vastgpu), so all four repositories are checked out side by side, as on the owner's
+# Mac. This assumes they are published as <owner>/<folder name>; change the *_REPO values if
+# not. Kaavali has no release tag yet, so it is pinned to the commit the gate's numbers were
+# measured with (ee0d853: the refusal fix the frontier re-score depends on).
+name: gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  KAAVALI_REPO: ${{ github.repository_owner }}/04-kaavali
+  KAAVALI_REF: ee0d8538492332cff98f38befeac658580498760
+  RUNLOG_REPO: ${{ github.repository_owner }}/00-runlog
+  VASTGPU_REPO: ${{ github.repository_owner }}/00-vastgpu
+
+defaults:
+  run:
+    working-directory: 08-agentic-rl-small-model
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: 08-agentic-rl-small-model
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.KAAVALI_REPO }}
+          ref: ${{ env.KAAVALI_REF }}
+          path: 04-kaavali
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.RUNLOG_REPO }}
+          ref: v0.1.0
+          path: 00-runlog
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.VASTGPU_REPO }}
+          ref: v0.7.0
+          path: 00-vastgpu
+      # setup-uv publishes no moving major tag after v7, so pin the release.
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+      # shellcheck and Node come with the ubuntu-latest image.
+      - run: make check

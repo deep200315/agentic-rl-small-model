@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test coverage secret-scan validate-results check run web web-build demo
+.PHONY: install lint typecheck test coverage secret-scan validate-results eval-gate check run web web-build demo
 
 install:
 	uv sync --locked
@@ -27,9 +27,16 @@ secret-scan:
 validate-results:
 	uv run runlog validate-all results
 
+# The regression gate (EVALS.md): re-score the committed frontier and toy runs with today's
+# Kaavali checks and rerun the offline evals; fails on any value outside evals/thresholds.yaml.
+# No model calls, no GPU.
+eval-gate:
+	uv run arl eval-gate
+
 # Everything a change must pass, from a fresh clone: install, format and lint, types, tests
-# with the coverage floor on core/, the secret scan and the committed experiment logs.
-check: install lint typecheck coverage secret-scan validate-results
+# with the coverage floor on core/, the secret scan, the committed experiment logs and the
+# eval gate.
+check: install lint typecheck coverage secret-scan validate-results eval-gate
 
 run:
 	uv run arl serve

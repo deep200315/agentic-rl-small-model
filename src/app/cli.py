@@ -1,6 +1,7 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Annotated
 
@@ -19,6 +20,7 @@ from app.core.env.split import EvalPlan
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
 from app.core.eval.client import ConfigError, budget
 from app.core.eval.frontier import call_plan, check_targets, recorded_smoke
+from app.core.eval.gate import Bound, load_thresholds, run_gate
 from app.core.eval.rescore import ReplayMismatch
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
@@ -417,6 +419,42 @@ def rescore_cmd(
         shutil.copy2(folder / name, copy / target)
     _import(settings, [folder])
     typer.echo(f"resolved {before} -> {after}; experiment log {copy}")
+
+
+def _bound_text(bound: Bound | None) -> str:
+    if bound is None:
+        return ""
+    if bound.min is not None and bound.min == bound.max:
+        return f"= {bound.min}"
+    parts = [
+        f">= {bound.min}" if bound.min is not None else "",
+        f"<= {bound.max}" if bound.max is not None else "",
+    ]
+    return ", ".join(p for p in parts if p)
+
+
+@app.command("eval-gate")
+def eval_gate_cmd(
+    thresholds: Annotated[Path, typer.Option(help="Bounds file")] = Path("evals/thresholds.yaml"),
+    report: Annotated[Path | None, typer.Option(help="Also write the values as JSON")] = None,
+) -> None:
+    """Re-score the committed results and rerun the offline suite against the bounds (no calls)."""
+    bounds = load_thresholds(thresholds)
+    with tempfile.TemporaryDirectory(prefix="arl-gate-") as workdir:
+        try:
+            result = run_gate(bounds, Path(workdir))
+        except ReplayMismatch as exc:
+            _fail(f"the frontier transcript does not replay: {exc}")
+    width = max(map(len, result.values))
+    for name, value in result.values.items():
+        typer.echo(
+            f"{name:<{width}}  {round(value, 6):>10}  {_bound_text(bounds.metrics.get(name))}"
+        )
+    if report is not None:
+        report.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    if not result.ok:
+        _fail(f"eval gate FAILED ({result.checker}):\n  " + "\n  ".join(result.failures))
+    typer.echo(f"eval gate passed: {len(bounds.metrics)} bounds, checks from {result.checker}")
 
 
 @app.command("import")

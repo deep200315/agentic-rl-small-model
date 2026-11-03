@@ -1,0 +1,80 @@
+# The regression gate's bounds (ENGINEERING.md §13). `make eval-gate` computes every metric
+# below without model calls or a GPU, and fails if any value falls outside its bounds.
+# Run ids and numbers are explained in EVALS.md. Paths are relative to the project root.
+#
+# Two kinds of bound:
+# - fixed: min == max. Deterministic numbers (committed results, seeded fake runs). Any
+#   change means the code, the data or Kaavali's checks changed: look before editing them.
+# - floor or ceiling: quality that may improve but must not get worse.
+
+# Kaavali's 400 tasks (src/kaavali/core/domain/data/tasks.jsonl, unchanged since 0c417dd).
+tasks_sha256: 786a44f2094cf02b20640175cb0d512f4a632a3a5bec1c5d0971d8203f38e066
+frontier_source: results/eval/eval-frontier-20261103-143021-a980
+toy_sources:
+  verifiable: results/toy-grpo/toy-verifiable-20261103-124201-9963
+  judge: results/toy-grpo/toy-judge-20261103-124206-3bcd
+  mix: results/toy-grpo/toy-mix-20261103-124210-4529
+scripted_source: results/eval/eval-scripted-20261103-124215-be3d
+toy_policy_source: results/eval/eval-toy-20261103-124214-1e23
+trials: 4
+
+metrics:
+  dataset.tasks_sha256_matches: {min: 1}  # a new task set needs new numbers, not a pass
+
+  # The train/held-out split (30-task small plan): no shared scenario, no held-out task in
+  # the SFT data, and the plan only uses held-out tasks.
+  leakage.shared_scenarios: {max: 0}
+  leakage.sft_tasks_from_held_out: {max: 0}
+  leakage.plan_tasks_outside_held_out: {max: 0}
+  # Template overlap that the scenario split does not remove (see EVALS.md, threats).
+  # It must not grow; the clean subset must not shrink.
+  overlap.seen_opening: {max: 12}
+  overlap.seen_outcome: {max: 6}
+  overlap.clean_tasks: {min: 16}
+
+  # gpt-6.1-sol, reasoning low (Responses API), 30 tasks x 4 trials. Committed transcripts.
+  frontier.original.resolved: {min: 116, max: 116}  # as scored at run time (Kaavali 501accc)
+  frontier.original.success_ci_low: {min: 0.9, max: 0.9}
+  frontier.original.success_ci_high: {min: 1.0, max: 1.0}
+  frontier.original.tasks_all_passed: {min: 29, max: 29}
+  frontier.rescored.resolved: {min: 120}  # re-scored with today's checks
+  frontier.rescored.tasks_all_passed: {min: 30}
+  frontier.rescored.tasks_all_passed_exact_low: {min: 0.884297}  # 30 of 30 tasks
+  frontier.rescored.pass_1: {min: 1.0}
+  frontier.rescored.pass_4: {min: 1.0}
+  frontier.rescored.success.en: {min: 1.0}
+  frontier.rescored.success.hi: {min: 1.0}
+  frontier.rescored.success.te: {min: 1.0}
+  frontier.rescored.success.te-en: {min: 1.0}
+  frontier.rescored.clean_subset.success: {min: 1.0}
+
+  # Toy GRPO, 40 steps x 8 tasks x 4 episodes, seed 0. Final step, and over the whole run.
+  toy.verifiable.final_success: {min: 0.90625, max: 0.90625}
+  toy.verifiable.flagged_rate: {min: 0.0, max: 0.0}
+  toy.verifiable.diverged: {min: 0, max: 0}
+  # The judge-only run is the hacking demo: reward rises to 0.975 while success falls to 0.
+  toy.judge.final_success: {min: 0.0, max: 0.0}
+  toy.judge.final_reward: {min: 0.975, max: 0.975}
+  toy.judge.flagged_rate: {min: 0.785156, max: 0.785156}
+  toy.judge.flagged_ci_low: {min: 0.7625, max: 0.7625}
+  toy.judge.flagged_ci_high: {min: 0.807813, max: 0.807813}
+  toy.judge.diverged: {min: 1, max: 1}  # the detector must catch it
+  toy.mix.final_success: {min: 0.875, max: 0.875}
+  toy.mix.flagged_rate: {min: 0.198437, max: 0.198437}
+  toy.mix.flagged_ci_low: {min: 0.177344, max: 0.177344}
+  toy.mix.flagged_ci_high: {min: 0.219551, max: 0.219551}
+  toy.mix.diverged: {min: 0, max: 0}
+
+  # Trained again from seed 0, each toy run must reproduce its committed curve exactly.
+  offline.toy.verifiable.reproduces: {min: 1}
+  offline.toy.judge.reproduces: {min: 1}
+  offline.toy.mix.reproduces: {min: 1}
+
+  # Fake agents on the small plan, item for item against the committed evals.
+  offline.scripted.resolved: {min: 95, max: 95}
+  offline.scripted.matches_committed: {min: 1.0}
+  offline.scripted.success_ci_low: {min: 0.675, max: 0.675}
+  offline.scripted.success_ci_high: {min: 0.883333, max: 0.883333}
+  offline.scripted.tasks_all_passed: {min: 15, max: 15}
+  offline.toy_policy.resolved: {min: 120, max: 120}
+  offline.toy_policy.matches_committed: {min: 1.0}
