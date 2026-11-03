@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from pydantic import SecretStr
+
 from app.config import Settings
 from app.core.env.environment import CustomerFactory
 from app.core.env.kaavali import (
@@ -35,13 +37,22 @@ def budget(settings: Settings) -> CallBudget:
     return CallBudget(settings.hard_limit, settings.ledger_path)
 
 
-def _client(settings: Settings, base_url: str | None, model: str | None, what: str) -> ChatClient:
+def _client(
+    settings: Settings,
+    base_url: str | None,
+    model: str | None,
+    what: str,
+    api_key: SecretStr | None = None,
+) -> ChatClient:
     if not base_url or not model:
         raise ConfigError(f"set ARL_{what}_BASE_URL and ARL_{what}_MODEL first")
-    return ChatClient(
-        Endpoint(base_url=base_url, model=model, timeout_s=settings.request_timeout_s),
-        budget(settings),
+    endpoint = Endpoint(
+        base_url=base_url,
+        model=model,
+        api_key=api_key.get_secret_value() if api_key else None,
+        timeout_s=settings.request_timeout_s,
     )
+    return ChatClient(endpoint, budget(settings))
 
 
 def frontier_agent(settings: Settings) -> OpenAICompatAgent:
@@ -68,13 +79,11 @@ def policy_agent(settings: Settings) -> OpenAICompatAgent:
 def make_judge(settings: Settings, choice: JudgeChoice) -> Judge:
     if choice is JudgeChoice.FAKE:
         return KeywordJudge()
-    client = _client(settings, settings.judge_base_url, settings.judge_model, "JUDGE")
-    if settings.judge_api_key:
-        endpoint = client.endpoint.model_copy(
-            update={"api_key": settings.judge_api_key.get_secret_value()}
+    return LLMJudge(
+        _client(
+            settings, settings.judge_base_url, settings.judge_model, "JUDGE", settings.judge_api_key
         )
-        client = ChatClient(endpoint, client.budget)
-    return LLMJudge(client)
+    )
 
 
 def customer_factory(settings: Settings, choice: CustomerChoice) -> CustomerFactory | None:
