@@ -1,9 +1,13 @@
-"""SFT for format on the GPU host: TRL's SFTTrainer with a PEFT LoRA, then a merged checkpoint.
+"""SFT for format on the GPU host: TRL's SFTTrainer with a LoRA, then a merged checkpoint.
 
-Each scripted conversation becomes one prompt/completion pair per assistant turn, rendered with
-the model's own chat template (tools included), so the loss falls only on what the agent says
-or calls. The merged model is the starting point for GRPO. GPU only: torch, transformers, peft,
-trl and datasets come from gpu/setup.sh, never from this project's lock file.
+The scripted conversations are rendered with the model's own chat template (tools included),
+and the loss falls only on what the agent says or calls:
+- on a 16-bit base (plain TRL), as one prompt/completion pair per assistant turn;
+- on Unsloth's 4-bit base (Kaggle's T4), as one text per conversation, masked to the assistant
+  turns by Unsloth's `train_on_responses_only`. Unsloth's SFTTrainer does not take
+  prompt/completion data (it asks for a `formatting_func`; the first Kaggle smoke failed there).
+The merged model is the starting point for GRPO. GPU only: torch, transformers, peft, trl,
+datasets and unsloth come from the GPU setup, never from this project's lock file.
 """
 
 import json
@@ -24,6 +28,11 @@ from app.schemas.sft import SFTRecord
 # render(messages, add_generation_prompt) -> text, e.g. tokenizer.apply_chat_template.
 Render = Callable[[list[dict[str, Any]], bool], str]
 
+
+# What `train_on_responses_only` trains on in Qwen's chat template: from each assistant header to
+# the next user header. Tool results are user turns there, so they are masked like the customer.
+QWEN_INSTRUCTION_PART = "<|im_start|>user\n"
+QWEN_RESPONSE_PART = "<|im_start|>assistant\n"
 
 Precision = Literal["auto", "bf16", "fp16"]
 # The linear layers Unsloth's get_peft_model wraps for Qwen-style models.
@@ -75,6 +84,38 @@ def prompt_completion_pairs(record: SFTRecord, render: Render) -> list[dict[str,
             raise ValueError(f"{record.task_id}: chat template rewrites earlier turns")
         pairs.append({"prompt": prompt, "completion": full[len(prompt) :]})
     return pairs
+
+
+def response_spans(
+    text: str,
+    instruction_part: str = QWEN_INSTRUCTION_PART,
+    response_part: str = QWEN_RESPONSE_PART,
+) -> list[str]:
+    """The parts of a rendered conversation a response-only loss trains on: from each
+    `response_part` to the next `instruction_part`, or to the end."""
+    return [chunk.split(instruction_part, 1)[0] for chunk in text.split(response_part)[1:]]
+
+
+def conversation_texts(records: list[SFTRecord], render: Render) -> list[dict[str, str]]:
+    """One rendered text per conversation, for the 4-bit (Unsloth) path.
+
+    Each must have exactly one trained span per assistant message, so a chat template that
+    marks turns differently fails here, before the model loads, not as a silent loss on the
+    whole conversation.
+    """
+    rows = []
+    for record in records:
+        messages = [m.model_dump(mode="json", exclude_none=True) for m in record.messages]
+        text = render(messages, False)
+        assistants = sum(m["role"] == "assistant" for m in messages)
+        spans = response_spans(text)
+        if len(spans) != assistants:
+            raise ValueError(
+                f"{record.task_id}: {len(spans)} spans after {QWEN_RESPONSE_PART!r} for "
+                f"{assistants} assistant messages; the response-only loss would be wrong"
+            )
+        rows.append({"text": text})
+    return rows
 
 
 def load_records(path: Path) -> list[SFTRecord]:
@@ -156,6 +197,26 @@ def train_sft(  # pragma: no cover - needs a GPU
     dtype = torch.bfloat16 if precision == "bf16" else torch.float16
     records = load_records(config.data)
     tools = [t.model_dump(mode="json") for t in records[0].tools]
+
+    def renderer(tokenizer: Any) -> Render:
+        def render(messages: list[dict[str, Any]], add_generation_prompt: bool) -> str:
+            text = tokenizer.apply_chat_template(
+                messages, tools=tools, tokenize=False, add_generation_prompt=add_generation_prompt
+            )
+            return str(text)
+
+        return render
+
+    # The data first, with the tokenizer alone: a format problem fails in seconds, before the
+    # weights load.
+    tokenizer = AutoTokenizer.from_pretrained(config.base_model)
+    render = renderer(tokenizer)
+    if config.load_in_4bit:
+        rows = conversation_texts(records, render)
+        data_args: dict[str, Any] = {"dataset_text_field": "text"}
+    else:
+        rows = [p for r in records for p in prompt_completion_pairs(r, render)]
+        data_args = {"completion_only_loss": True}
     peft_config: Any = None
     if config.load_in_4bit:
         from unsloth import FastLanguageModel
@@ -175,7 +236,6 @@ def train_sft(  # pragma: no cover - needs a GPU
             random_state=config.seed,
         )
     else:
-        tokenizer = AutoTokenizer.from_pretrained(config.base_model)
         model = AutoModelForCausalLM.from_pretrained(config.base_model, torch_dtype=dtype)
         peft_config = LoraConfig(
             r=config.lora_r,
@@ -184,13 +244,6 @@ def train_sft(  # pragma: no cover - needs a GPU
             task_type="CAUSAL_LM",
         )
 
-    def render(messages: list[dict[str, Any]], add_generation_prompt: bool) -> str:
-        text = tokenizer.apply_chat_template(
-            messages, tools=tools, tokenize=False, add_generation_prompt=add_generation_prompt
-        )
-        return str(text)
-
-    pairs = [p for r in records for p in prompt_completion_pairs(r, render)]
     stopped = False
 
     class SessionCallback(TrainerCallback):  # type: ignore[misc]
@@ -225,7 +278,6 @@ def train_sft(  # pragma: no cover - needs a GPU
             gradient_accumulation_steps=config.grad_accum,
             learning_rate=config.learning_rate,
             max_length=config.max_length,
-            completion_only_loss=True,
             bf16=precision == "bf16",
             fp16=precision == "fp16",
             logging_steps=5,
@@ -235,12 +287,19 @@ def train_sft(  # pragma: no cover - needs a GPU
             save_total_limit=2,
             report_to=[],
             seed=config.seed,
+            **data_args,
         ),
-        train_dataset=Dataset.from_list(pairs),
+        train_dataset=Dataset.from_list(rows),
         peft_config=peft_config,
         processing_class=tokenizer,
         callbacks=[SessionCallback()],
     )
+    if config.load_in_4bit:
+        from unsloth.chat_templates import train_on_responses_only
+
+        trainer = train_on_responses_only(
+            trainer, instruction_part=QWEN_INSTRUCTION_PART, response_part=QWEN_RESPONSE_PART
+        )
     resume = get_last_checkpoint(str(output_dir)) if output_dir.is_dir() else None
     result = trainer.train(resume_from_checkpoint=resume)
     if recorder is not None:
@@ -279,12 +338,12 @@ def train_sft(  # pragma: no cover - needs a GPU
                 **config.model_dump(mode="json"),
                 "precision_used": precision,
                 "records": len(records),
-                "pairs": len(pairs),
+                "samples": len(rows),  # conversations (4-bit) or prompt/completion pairs
                 "train_loss": float(result.training_loss),
                 "merged": str(merged),
                 "resumed_from": Path(resume).name if resume else None,
             },
-            notes=f"SFT for format on {len(records)} scripted conversations ({len(pairs)} turns).",
+            notes=f"SFT for format on {len(records)} scripted conversations ({len(rows)} samples).",
         ),
     )
     return merged

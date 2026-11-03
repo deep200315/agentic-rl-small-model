@@ -2,7 +2,7 @@
 # Kaggle stages: 2x T4 16 GB (fp16, no bf16), 12 h sessions, 30 GPU-hours a week. Run in a GPU
 # session from the repo root after gpu/kaggle/setup.sh (vastgpu's Kaggle backend does both):
 #
-#   bash gpu/kaggle/stage.sh smoke           ~15 min: GPU checks, 3 SFT steps and the merge, GRPO
+#   bash gpu/kaggle/stage.sh smoke           ~20 min: GPU checks, 3 SFT steps and the merge, GRPO
 #                                            1 step then resumed to 2, a 2-task eval
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
 #   bash gpu/kaggle/stage.sh grpo REWARD     verifiable (week 1: rollouts on GPU 1) | judge | mix
@@ -19,6 +19,8 @@
 #   without them the models come from Hugging Face (BASE_MODEL, JUDGE_MODEL override);
 # - gpu/results-kaggle from an earlier session's output, restored to resume (RESUME_FROM
 #   overrides).
+# Model folders under /kaggle/input are copied to /tmp before anything loads them: read in place,
+# the 4B base loaded at 7 s a tensor (36 min) in the first smoke, 2026-11-03.
 # Saved output stays small: the SFT adapter, ART's newest LoRA checkpoints and the logs. The
 # merged SFT model (8 GB) is rebuilt in /tmp each session. Every long step checkpoints at least
 # every 30 min and stops itself before ARL_SESSION_STOP_HOURS (10.5) after setup began. Real
@@ -32,6 +34,7 @@ VENVS="${ARL_VENVS:-/tmp/arl-venvs}"
 RESULTS="${ARL_RESULTS:-gpu/results-kaggle}"
 MERGED="${ARL_MERGED:-/tmp/arl-merged}"
 INPUT="${KAGGLE_INPUT:-/kaggle/input}"
+LOCAL_WEIGHTS="${ARL_LOCAL_WEIGHTS:-/tmp/arl-weights}"
 ARL="$VENVS/project/bin/arl"
 TRAIN_ARL="$VENVS/train/bin/arl"
 VLLM="$VENVS/vllm/bin/vllm"
@@ -107,6 +110,30 @@ peak_memory() { # csv dir
     "$1/gpu-memory.csv" | sort | tee "$1/gpu-memory-peak.txt"
 }
 
+local_copy() { # model dir: copied from $INPUT to local disk once per session; prints the copy
+  # Loading reads safetensors at random through mmap, which the /kaggle/input mount serves
+  # slowly; one sequential copy per file (4 at a time) is read fast. Anything not under $INPUT
+  # (a local folder, a Hugging Face id) is printed unchanged.
+  local src="$1" dst t0 mib
+  if [[ ! -d "$src" || "$src" != "$INPUT"/* ]]; then
+    echo "$src"
+    return 0
+  fi
+  dst="$LOCAL_WEIGHTS/$(basename "$src")"
+  if [[ ! -e "$dst/.complete" ]]; then
+    t0=$SECONDS
+    rm -rf "$dst"
+    (cd "$src" && find . -type d -exec mkdir -p "$dst/{}" \; &&
+      find . -type f -print0 | xargs -0 -P 4 -I{} cp {} "$dst/{}") ||
+      die "could not copy $src to $dst"
+    touch "$dst/.complete"
+    mib=$(($(du -sk "$dst" | cut -f1) / 1024))
+    echo "copied $mib MiB from $src in $((SECONDS - t0)) s (about" \
+      "$((mib / (SECONDS - t0 + 1))) MiB/s)" >&2
+  fi
+  echo "$dst"
+}
+
 restore() { # the previous session's output, once per session
   mkdir -p "$RESULTS"
   if [[ -n "$RESUME_FROM" && ! -e "$RESULTS/.restored" ]]; then
@@ -163,6 +190,7 @@ evaluate() { # reward [--baseline]
 
 judge() {
   mkdir -p "$RESULTS/logs"
+  JUDGE_MODEL="$(local_copy "$JUDGE_MODEL")"
   # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
   CUDA_VISIBLE_DEVICES=1 nohup "$VLLM" serve "$JUDGE_MODEL" --host 127.0.0.1 --port 8102 \
     --served-model-name judge --dtype half --max-model-len 8192 --gpu-memory-utilization 0.80 \
@@ -177,7 +205,7 @@ judge() {
 
 stage="${1:-}"
 [[ "$stage" =~ ^(smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
-  sed -n '2,25p' "$0"
+  sed -n '2,27p' "$0"
   exit 2
 }
 echo "base model: $BASE_MODEL; results: $RESULTS; resume from: ${RESUME_FROM:-nothing}"
@@ -191,7 +219,10 @@ case "$stage" in
     preflight
     sampler="$(sample_memory "$SMOKE/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$SMOKE/logs"' EXIT
-    bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q -p no:cacheprovider
+    BASE_MODEL="$(local_copy "$BASE_MODEL")"
+    # With the base model's tokenizer, the gpu tests also check the SFT data's chat template.
+    ARL_TEST_BASE_MODEL="$BASE_MODEL" bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q \
+      -p no:cacheprovider
     "$ARL" sft-data --out "$SMOKE/sft/train.jsonl"
     CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" train-sft "${PROFILE[@]}" \
       --base-model "$BASE_MODEL" --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" \
@@ -206,15 +237,15 @@ case "$stage" in
     grep -h '"event":"train_step"' "$SMOKE"/runlog/grpo/*/run.log |
       sed -n 's/.*"step_seconds":\([0-9.]*\).*/smoke GRPO step: \1 s for 4 episodes (a full step has 48)/p'
     ;;
-  sft) restore && enough_time 45 && sft ;;
+  sft) restore && enough_time 45 && BASE_MODEL="$(local_copy "$BASE_MODEL")" && sft ;;
   grpo)
     [[ "${2:-}" =~ ^(verifiable|judge|mix)$ ]] || die "usage: stage.sh grpo verifiable|judge|mix"
-    restore && enough_time 30 && grpo "$2"
+    restore && enough_time 30 && BASE_MODEL="$(local_copy "$BASE_MODEL")" && grpo "$2"
     ;;
   judge) judge ;;
   eval)
     [[ "${2:-}" =~ ^(verifiable|judge|mix)$ ]] || die "usage: stage.sh eval REWARD [--baseline]"
-    restore && enough_time 30 && evaluate "$2" "${3:-}"
+    restore && enough_time 30 && BASE_MODEL="$(local_copy "$BASE_MODEL")" && evaluate "$2" "${3:-}"
     ;;
   week1)
     # Approved caps (2026-11-03), on the cumulative ledger in $RESULTS: two evaluations of at
@@ -224,6 +255,7 @@ case "$stage" in
     preflight
     sampler="$(sample_memory "$RESULTS/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
+    BASE_MODEL="$(local_copy "$BASE_MODEL")"
     enough_time 45 && sft
     enough_time 30 && grpo verifiable
     finished verifiable || exit 0 # stopped for the session limit; the next session resumes
@@ -238,6 +270,7 @@ case "$stage" in
     preflight
     sampler="$(sample_memory "$RESULTS/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
+    BASE_MODEL="$(local_copy "$BASE_MODEL")"
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null || judge
     for reward in judge mix; do
       enough_time 30 && grpo "$reward"

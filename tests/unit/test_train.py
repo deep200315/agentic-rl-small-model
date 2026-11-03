@@ -15,11 +15,15 @@ from app.core.train.art_grpo import ArtGRPOConfig
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
 from app.core.train.sft import (
+    QWEN_INSTRUCTION_PART,
+    QWEN_RESPONSE_PART,
     SFTRunConfig,
+    conversation_texts,
     merged_path,
     point_adapter_at_base,
     prompt_completion_pairs,
     resolve_precision,
+    response_spans,
     step_control,
 )
 from app.schemas.reward import RewardKind
@@ -53,6 +57,49 @@ def test_sft_pairs_refuse_a_template_that_rewrites_history() -> None:
 
     with pytest.raises(ValueError, match="rewrites earlier turns"):
         prompt_completion_pairs(record, unstable)
+
+
+def _qwen_like(messages: list[dict[str, Any]], add_generation_prompt: bool) -> str:
+    """Qwen's chat template in miniature: tool results are user turns wrapped in tags."""
+    parts = []
+    for m in messages:
+        if m["role"] == "tool":
+            parts.append(f"<|im_start|>user\n<tool_response>{m['content']}</tool_response>")
+        else:
+            calls = "".join(f"<tool_call>{c}</tool_call>" for c in m.get("tool_calls", []))
+            parts.append(f"<|im_start|>{m['role']}\n{m['content']}{calls}")
+    text = "".join(f"{p}<|im_end|>\n" for p in parts)
+    return text + (QWEN_RESPONSE_PART if add_generation_prompt else "")
+
+
+def test_response_spans_are_what_follows_each_assistant_header_up_to_the_next_user_turn() -> None:
+    text = (
+        "<|im_start|>system\nrules<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n"
+        "<|im_start|>assistant\ncall<|im_end|>\n<|im_start|>user\n<tool_response>r"
+        "</tool_response><|im_end|>\n<|im_start|>assistant\ndone<|im_end|>\n"
+    )
+    assert response_spans(text) == ["call<|im_end|>\n", "done<|im_end|>\n"]
+    assert response_spans("no assistant here") == []
+    assert QWEN_INSTRUCTION_PART == "<|im_start|>user\n"
+
+
+def test_conversation_texts_train_on_every_assistant_turn_and_nothing_else() -> None:
+    record = to_record(_scripted_episode())
+    [row] = conversation_texts([record], _qwen_like)
+    spans = response_spans(row["text"])
+    assistants = [m for m in record.messages if m.role == "assistant"]
+    assert len(spans) == len(assistants) >= 2
+    for span, message in zip(spans, assistants, strict=True):
+        assert message.content in span
+        for call in message.tool_calls or []:
+            assert call.function.name in span
+    assert not any("<tool_response>" in s or system_prompt()[:40] in s for s in spans)
+
+
+def test_conversation_texts_refuse_a_template_without_the_assistant_header() -> None:
+    record = to_record(_scripted_episode())
+    with pytest.raises(ValueError, match="the response-only loss would be wrong"):
+        conversation_texts([record], _render)
 
 
 def _choice(content: str, calls: list[tuple[str, str, str]] = ()) -> Any:  # type: ignore[assignment]

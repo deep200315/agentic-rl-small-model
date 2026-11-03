@@ -49,7 +49,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | vastgpu stage | What runs | Estimate | Notes |
 | --- | --- | --- | --- |
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
-| `smoke` | `setup.sh`, then `stage.sh smoke` | ~0.25 h + setup | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval |
+| `smoke` | `setup.sh`, then `stage.sh smoke` | ~0.35 h + setup, with the weight copy | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval |
 | `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
 | `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |
@@ -130,9 +130,27 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
 - **Model weights:** downloaded once, by the `weights` CPU stage, into its kernel output; the GPU
   stages mount it (GPU_PLAN rule 3). A private dataset path in `BASE_MODEL` works too.
+- **First smoke, 2026-11-03 (kernel v1, vastgpu 0.7.0): failed, fixed, not yet re-run.**
+  - **Session:** 16:06–16:46 UTC, 0.667 h. It exited 1 and never reached a training step.
+  - **What passed:** setup; preflight (3 s); the 5 GPU tests; SFT data (72 records); runlog
+    validation of the pulled output. The weights were found under
+    `/kaggle/input/notebooks/deepthanushk/vastgpu-agentic-rl-small-model-weights/weights/`.
+  - **What was slow:** loading the 4B base straight from that mount took about 36 min, at 7 s a
+    tensor. Loading reads the safetensors at random through mmap, which the mount serves slowly.
+    The stages now copy model folders to `/tmp/arl-weights` first: one sequential read per
+    file, 4 at a time, timed in the log.
+  - **What failed:** `RuntimeError: Unsloth: You must specify a formatting_func`, raised when
+    the SFT trainer was created. Unsloth's SFTTrainer does not take prompt/completion data.
+    The 4-bit path now trains on one rendered text per conversation, with the loss masked to
+    the assistant turns by Unsloth's `train_on_responses_only`. The data is built and checked
+    with the tokenizer alone, before the weights load.
+  - **New check:** the smoke's GPU tests now check the real chat template on real SFT records.
+  - **Peak memory:** GPU 0 3,271 MiB of 15,360; GPU 1 3 MiB.
 - **Unconfirmed until the smoke stage runs:**
   - ART 0.5.23 on T4: issues #176 and #344 were on older versions.
   - Its cu129 vLLM runtime with Kaggle's driver.
   - 4-bit bitsandbytes on T4 with ART's pin.
   - Unsloth's merge of a 4-bit base (it merges into the downloaded 16-bit weights).
+  - How fast `/kaggle/input` reads sequentially (the copy logs its MiB/s).
+  - SFT on the 4-bit path with `train_on_responses_only`.
   - `vllm==0.25.1` with `Qwen/Qwen3-8B-AWQ` on a T4.
