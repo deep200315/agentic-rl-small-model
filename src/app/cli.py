@@ -1,5 +1,6 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
+import shutil
 from pathlib import Path
 from typing import Annotated
 
@@ -18,14 +19,18 @@ from app.core.env.split import EvalPlan
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
 from app.core.eval.client import ConfigError, budget
 from app.core.eval.frontier import call_plan, check_targets, recorded_smoke
+from app.core.eval.rescore import ReplayMismatch
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
+    EPISODES_FILE,
+    EVAL_SUMMARY_FILE,
     EvalAgent,
     build_sft_data,
     demo,
     gpu_eval_trained,
     gpu_grpo,
     gpu_sft,
+    rescore_eval,
     run_eval,
     toy_train,
 )
@@ -389,6 +394,29 @@ def backfill_smoke_cmd(
         if not report.ok:
             _fail(f"{folder}: " + "; ".join(report.errors))
         typer.echo(f"{export_run(folder, results, secrets=secrets)}")
+
+
+@app.command("rescore")
+def rescore_cmd(
+    source: Annotated[Path, typer.Argument(help="A committed eval run, e.g. results/eval/<id>")],
+    results: Annotated[Path, typer.Option(help="Where committed copies go")] = Path("results"),
+) -> None:
+    """Re-score an evaluation's recorded transcripts with today's Kaavali checks (no calls)."""
+    settings = _settings()
+    try:
+        folder, run_dir, before, after = rescore_eval(settings, source)
+    except ReplayMismatch as exc:
+        _fail(f"the transcript does not replay: {exc}")
+    secrets = known_values(settings.azure_env_file)
+    report = validate_run(run_dir, secrets=secrets)
+    if not report.ok:
+        _fail(f"{run_dir}: " + "; ".join(report.errors))
+    copy = export_run(run_dir, results, secrets=secrets)
+    for name in (EPISODES_FILE, "eval.json"):
+        target = EVAL_SUMMARY_FILE if name == "eval.json" else name
+        shutil.copy2(folder / name, copy / target)
+    _import(settings, [folder])
+    typer.echo(f"resolved {before} -> {after}; experiment log {copy}")
 
 
 @app.command("import")

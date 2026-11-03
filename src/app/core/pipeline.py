@@ -18,7 +18,14 @@ from pydantic import JsonValue
 from runlog import ModelRef, PriceTable
 
 from app.config import Settings
-from app.core.env.kaavali import Agent, Provenance, ScriptedAgent, Task
+from app.core.env.kaavali import (
+    Agent,
+    Provenance,
+    ScriptedAgent,
+    Task,
+    kaavali_version,
+    load_tasks,
+)
 from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
 from app.core.eval.agents import (
     CustomerChoice,
@@ -30,12 +37,21 @@ from app.core.eval.agents import (
 )
 from app.core.eval.client import ConfigError, budget
 from app.core.eval.metrics import AgentFactory, CostModel, evaluate, summarize
+from app.core.eval.rescore import rescore
 from app.core.grpo.algo import SoftmaxTable, TableState
 from app.core.grpo.toy import ToyAgent
 from app.core.grpo.toy_trainer import ToyGRPOConfig, train_toy
 from app.core.rewards.judge import KeywordJudge
+from app.core.rewards.reward import VerifiableReward
 from app.core.run_files import RUN_FILE, read_run, write_run
-from app.core.runlog_io import LoggedAgent, Recorder, dataset_info, frontier_prices, open_run
+from app.core.runlog_io import (
+    LoggedAgent,
+    Recorder,
+    add_episode,
+    dataset_info,
+    frontier_prices,
+    open_run,
+)
 from app.core.sft.data import scripted_records, write_records
 from app.core.train.art_eval import evaluate_checkpoint
 from app.core.train.art_grpo import ArtGRPOConfig
@@ -45,12 +61,13 @@ from app.core.train.sft import SFTRunConfig
 from app.core.train.sft import train_sft as sft_trainer
 from app.schemas.episode import Episode
 from app.schemas.reward import RewardKind
-from app.schemas.run import CostBasis, EvalRole, RunKind, RunSummary
+from app.schemas.run import CostBasis, EvalRole, EvalSummary, RunKind, RunSummary
 
 POLICY_FILE = "policy.json"
 # Settings a resumed GRPO run may change (`episodes` and `judge_calls` follow from `steps`).
 RESUMABLE_CHANGES = frozenset({"steps", "episodes", "judge_calls"})
 EPISODES_FILE = "episodes.jsonl"
+EVAL_SUMMARY_FILE = "eval-summary.json"  # an eval's EvalSummary, next to its committed records
 
 
 class EvalAgent(StrEnum):
@@ -236,6 +253,77 @@ def gpu_eval_trained(
         else "unpriced: no GPU price set",
     )
     return write_run(runs_dir(settings) / eval_id, summary, eval_summary=result)
+
+
+def rescore_eval(settings: Settings, source: Path) -> tuple[Path, Path, int, int]:
+    """Re-score a committed evaluation's transcripts with the current Kaavali checks.
+
+    No model calls: each episode's tool calls are replayed (see core/eval/rescore.py). Writes an
+    app eval folder and a runlog run (experiment `eval-rescore`) with the same item ids and arm
+    as the source, so `runlog compare` pairs them. Returns (app folder, runlog run, resolved
+    before, resolved after).
+    """
+    before = EvalSummary.model_validate_json((source / EVAL_SUMMARY_FILE).read_text())
+    episodes = [
+        Episode.model_validate_json(line)
+        for line in (source / EPISODES_FILE).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    tasks = {t.id: t for t in load_tasks()}
+    checker = kaavali_version()
+    run_id = f"{source.name}-rescored"
+    manifest = json.loads((source / "manifest.json").read_text())
+    models = {role: ModelRef.model_validate(ref) for role, ref in manifest["models"].items()}
+    used = [tasks[e.task_id] for e in episodes]
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="eval-rescore",
+        run_id=run_id,
+        config={"source_run": source.name, "checker": checker, "episodes": len(episodes)},
+        models=models,
+        dataset=dataset_info(list({t.id: t for t in used}.values()), manifest["dataset"]["name"]),
+        budget_note="re-score of recorded transcripts: no model calls",
+    ) as recorder:
+        rescored = []
+        for episode in episodes:
+            task = tasks[episode.task_id]
+            new = rescore(task, episode)
+            add_episode(
+                recorder,
+                item_id=f"{episode.task_id}/t{episode.trial}",
+                arm=before.model,
+                task=task,
+                episode=new,
+                reward=VerifiableReward().score(task, new),
+                extra={"passed_before": episode.checks.passed},
+            )
+            rescored.append(new)
+    result = summarize(
+        rescored,
+        run_id=run_id,
+        role=before.role,
+        agent=before.agent,
+        model=before.model,
+        provenance=before.provenance,
+        trials=before.trials,
+        wall_seconds=before.wall_seconds,
+        cost=CostModel(),
+    )
+    summary = RunSummary(
+        id=run_id,
+        kind=RunKind.EVAL,
+        provenance=before.provenance,
+        created_at=datetime.now(UTC),
+        model=before.model,
+        trainer="",
+        config={"source_run": source.name, "checker": checker},
+        notes=f"{source.name} re-scored with {checker}, no new calls: "
+        f"{before.resolved} -> {result.resolved} of {result.episodes} resolved",
+    )
+    folder = write_run(runs_dir(settings) / run_id, summary, eval_summary=result)
+    write_transcripts(folder / EPISODES_FILE, rescored)
+    return folder, recorder.run.dir, before.resolved, result.resolved
 
 
 def latest_toy_run(settings: Settings, reward: RewardKind) -> Path:
