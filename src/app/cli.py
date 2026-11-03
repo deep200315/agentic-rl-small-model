@@ -15,7 +15,7 @@ from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
 from app.core.env.split import EvalPlan, Split, split_tasks
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
 from app.core.eval.client import ConfigError, budget
-from app.core.eval.frontier import call_plan, check_targets, smoke
+from app.core.eval.frontier import call_plan, check_targets, error_detail, smoke
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
     EvalAgent,
@@ -252,7 +252,11 @@ def frontier_smoke(
     except (BudgetExceededError, ProviderStoppedError) as exc:
         _budget_stop(settings, exc)
     except httpx.HTTPStatusError as exc:
-        _fail(f"the endpoint answered HTTP {exc.response.status_code} (call counted)")
+        detail = error_detail(exc.response)
+        out = settings.data_dir / "frontier" / f"smoke-{deployment.value}-error.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(f"HTTP {exc.response.status_code} {detail}\n", encoding="utf-8")
+        _fail(f"the endpoint answered HTTP {exc.response.status_code} (call counted): {detail}")
     except httpx.HTTPError as exc:
         _fail(f"no answer from the endpoint: {type(exc).__name__} (call counted)")
     out = settings.data_dir / "frontier" / f"smoke-{deployment.value}.json"

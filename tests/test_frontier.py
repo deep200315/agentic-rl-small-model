@@ -140,3 +140,20 @@ def test_sol_and_luna_are_called_as_reasoning_deployments(
     body = posts[0]["json"]
     assert body["model"] == "gpt-6.1-sol" and body["max_completion_tokens"] == 2048
     assert "max_tokens" not in body and "temperature" not in body
+
+
+def test_a_rejected_smoke_call_reports_the_providers_error_message(
+    azure_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        body = {"error": {"code": "unsupported_parameter", "message": "Use another\n parameter."}}
+        return httpx.Response(400, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setenv("ARL_HARD_LIMIT", "1")
+    get_settings.cache_clear()
+    result = run("frontier", "smoke", "sol")
+    assert result.exit_code == 1
+    assert "HTTP 400 (call counted): unsupported_parameter: Use another parameter." in result.output
+    saved = azure_file.parent / "data" / "frontier" / "smoke-sol-error.txt"
+    assert "unsupported_parameter" in saved.read_text() and FAKE_KEY not in saved.read_text()

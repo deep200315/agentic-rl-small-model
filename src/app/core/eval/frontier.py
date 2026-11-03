@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -274,3 +275,16 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
         latency_ms=reply.latency_ms,
         cost_usd=reply.usage.cost_usd,
     )
+
+
+def error_detail(response: httpx.Response) -> str:
+    """The provider's error code and message (OpenAI/Azure `{"error": {...}}`), shortened.
+
+    Error bodies carry no credentials; the request's key is never part of them.
+    """
+    try:
+        error = response.json().get("error") or {}
+        detail = f"{error.get('code') or error.get('type') or '?'}: {error.get('message', '')}"
+    except (ValueError, AttributeError):
+        detail = response.text
+    return " ".join(detail.split())[:400]
