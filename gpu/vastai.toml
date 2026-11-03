@@ -1,0 +1,47 @@
+# Stages for the shared `vastgpu` tool (00-vastgpu). DRAFT: written against vastgpu's schema in
+# 00-vastgpu/src/vastgpu/schemas/project.py while its README is still being written; recheck
+# with `vastgpu check` once it is released. Only the owner rents (see VASTAI.md, "Spend rule").
+#
+# max_hours is the watchdog's hard stop, not an estimate of how long a stage takes.
+
+project = "agentic-rl-small-model"
+remote_dir = "/workspace/08-agentic-rl-small-model"
+
+# Kaavali (Project 4) is this project's path dependency (../04-kaavali).
+[[extra_repo]]
+path = "../04-kaavali"
+remote_dir = "/workspace/04-kaavali"
+
+[[stage]]
+name = "smoke"
+description = "5 SFT steps and 2 tiny GRPO steps: checks the ART/TRL install before a long run"
+gpu_names = ["H100_SXM", "A100_SXM4"]
+num_gpus = 1
+min_gpu_ram_gb = 80
+min_cuda = 13.0  # vLLM 0.33.0 (Project 1's pin) ships CUDA 13 wheels only
+disk_gb = 200
+image = "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-devel"
+setup = "bash gpu/setup.sh"
+run = "bash gpu/stage.sh smoke"
+results = ["gpu/results"]
+max_hours = 1.5
+extra_query = ["reliability>0.98", "verified=true"]
+
+[[stage]]
+name = "all"
+description = "SFT, GRPO with the three rewards, then eval of base, SFT and the three trained models"
+gpu_names = ["H100_SXM", "A100_SXM4"]
+num_gpus = 1
+min_gpu_ram_gb = 80
+min_cuda = 13.0
+disk_gb = 200
+image = "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-devel"
+setup = "bash gpu/setup.sh"
+run = "bash gpu/stage.sh all"
+results = ["gpu/results"]
+max_hours = 10
+extra_query = ["reliability>0.98", "verified=true"]
+
+[stage.env]
+ARL_GPU_USD_PER_HOUR = "{dph}"
+# ARL_HARD_LIMIT is the agreed count of real calls (judge + evaluation); set it at launch.

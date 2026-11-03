@@ -65,7 +65,9 @@ follow_imports = "silent"
 
 [[tool.mypy.overrides]]
 # GPU-only trainer libraries, installed only by gpu/setup.sh.
-module = ["art.*", "unsloth.*", "trl.*", "peft.*", "datasets.*", "transformers.*", "torch.*"]
+module = [
+    "art.*", "openai.*", "unsloth.*", "trl.*", "peft.*", "datasets.*", "transformers.*", "torch.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

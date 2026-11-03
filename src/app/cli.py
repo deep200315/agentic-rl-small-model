@@ -1,5 +1,6 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
+import asyncio
 from pathlib import Path
 from typing import Annotated
 
@@ -10,9 +11,20 @@ from pydantic import ValidationError
 from app.config import Settings, get_settings
 from app.core import run_service
 from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
-from app.core.eval.agents import ConfigError, CustomerChoice, budget
+from app.core.env.split import Split, split_tasks
+from app.core.eval.agents import ConfigError, CustomerChoice, JudgeChoice, budget, make_judge
 from app.core.grpo.toy_trainer import ToyGRPOConfig
-from app.core.pipeline import EvalAgent, build_sft_data, demo, run_eval, toy_train
+from app.core.pipeline import (
+    EvalAgent,
+    build_sft_data,
+    demo,
+    new_run_id,
+    run_eval,
+    runs_dir,
+    toy_train,
+)
+from app.core.train.art_grpo import ArtGRPOConfig, train_grpo
+from app.core.train.sft import SFTRunConfig, train_sft
 from app.db.session import create_db_engine, init_db, session_factory
 from app.schemas.reward import RewardKind
 from app.schemas.run import EvalRole
@@ -112,6 +124,78 @@ def demo_cmd(steps: Annotated[int, typer.Option(min=1)] = 40) -> None:
     settings = _settings()
     folders = demo(settings, steps=steps)
     _import(settings, folders)
+
+
+def _grpo_config(
+    reward: RewardKind, base_model: str, steps: int, tasks_per_step: int, group_size: int
+) -> ArtGRPOConfig:
+    return ArtGRPOConfig(
+        reward=reward,
+        base_model=base_model,
+        steps=steps,
+        tasks_per_step=tasks_per_step,
+        group_size=group_size,
+    )
+
+
+RewardOpt = Annotated[RewardKind, typer.Option(help="Reward type")]
+BaseOpt = Annotated[str, typer.Option(help="Model to start from")]
+StepsOpt = Annotated[int, typer.Option(min=1)]
+
+
+@app.command("grpo-plan")
+def grpo_plan(
+    reward: RewardOpt = RewardKind.VERIFIABLE,
+    steps: StepsOpt = 40,
+    tasks_per_step: StepsOpt = 8,
+    group_size: Annotated[int, typer.Option(min=2)] = 6,
+) -> None:
+    """What a GPU GRPO run will do: episodes and real judge calls (works anywhere)."""
+    config = _grpo_config(reward, "gpu/results/sft/merged", steps, tasks_per_step, group_size)
+    typer.echo(config.model_dump_json(indent=2))
+
+
+@app.command("train-sft")
+def train_sft_cmd(
+    base_model: BaseOpt = "Qwen/Qwen3-4B-Instruct-2507",
+    data: Path = Path("gpu/results/sft/train.jsonl"),
+    out: Path = Path("gpu/results/sft"),
+    max_steps: Annotated[int, typer.Option(help="> 0 caps the run (smoke test)")] = -1,
+) -> None:
+    """GPU: SFT for format with TRL + LoRA, then save the merged model."""
+    settings = _settings()
+    config = SFTRunConfig(base_model=base_model, data=data, out=out, max_steps=max_steps)
+    merged = train_sft(config, new_run_id("sft"), runs_dir(settings))
+    typer.echo(f"merged model: {merged}")
+
+
+@app.command("train-grpo")
+def train_grpo_cmd(
+    reward: RewardOpt = RewardKind.VERIFIABLE,
+    base_model: BaseOpt = "gpu/results/sft/merged",
+    steps: StepsOpt = 40,
+    tasks_per_step: StepsOpt = 8,
+    group_size: Annotated[int, typer.Option(min=2)] = 6,
+    judge: Annotated[JudgeChoice, typer.Option(help="fake = keyword judge")] = JudgeChoice.LLM,
+) -> None:
+    """GPU: GRPO with ART on the training tasks, with the chosen reward."""
+    settings = _settings()
+    config = _grpo_config(reward, base_model, steps, tasks_per_step, group_size)
+    if judge is JudgeChoice.LLM and config.judge_calls:
+        left = settings.hard_limit - budget(settings).load().calls_used
+        if left < config.judge_calls:
+            _fail(
+                f"this run makes {config.judge_calls} judge calls but only {left} are left "
+                f"under ARL_HARD_LIMIT={settings.hard_limit}. Raise it only to an agreed count."
+            )
+    try:
+        grader = make_judge(settings, judge)
+    except ConfigError as exc:
+        _fail(str(exc))
+    run_id = new_run_id(f"grpo-{reward.value}")
+    tasks = split_tasks(Split.TRAIN)
+    summary = asyncio.run(train_grpo(config, tasks, grader, run_id, runs_dir(settings)))
+    typer.echo(f"run {summary.id}: {summary.notes}")
 
 
 @app.command("import")
