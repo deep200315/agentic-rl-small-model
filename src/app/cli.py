@@ -4,15 +4,18 @@ import asyncio
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 import uvicorn
 from pydantic import ValidationError
 
-from app.config import Settings, get_settings
+from app.config import AzureDeployment, Settings, get_settings
 from app.core import run_service
 from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
 from app.core.env.split import EvalPlan, Split, split_tasks
-from app.core.eval.agents import ConfigError, CustomerChoice, JudgeChoice, budget, make_judge
+from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
+from app.core.eval.client import ConfigError, budget
+from app.core.eval.frontier import call_plan, check_targets, smoke
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
     EvalAgent,
@@ -34,6 +37,10 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
+frontier = typer.Typer(
+    help="The frontier model on the owner's Azure endpoints (.env.azure).", no_args_is_help=True
+)
+app.add_typer(frontier, name="frontier")
 
 
 def _settings() -> Settings:
@@ -56,6 +63,15 @@ def _import(settings: Settings, folders: list[Path]) -> None:
 def _fail(message: str) -> None:
     typer.echo(message, err=True)
     raise typer.Exit(1)
+
+
+def _budget_stop(settings: Settings, exc: BudgetExceededError | ProviderStoppedError) -> None:
+    ledger = budget(settings).load()
+    reason = "the call budget is used up" if isinstance(exc, BudgetExceededError) else exc
+    _fail(
+        f"stopped: {reason}\nreal calls used: {ledger.calls_used} of ARL_HARD_LIMIT="
+        f"{settings.hard_limit}. Raise ARL_HARD_LIMIT only to a count the owner agreed."
+    )
 
 
 @app.command("sft-data")
@@ -113,12 +129,7 @@ def eval_cmd(
     except ConfigError as exc:
         _fail(str(exc))
     except (BudgetExceededError, ProviderStoppedError) as exc:
-        ledger = budget(settings).load()
-        reason = "the call budget is used up" if isinstance(exc, BudgetExceededError) else exc
-        _fail(
-            f"stopped: {reason}\nreal calls used: {ledger.calls_used} of ARL_HARD_LIMIT="
-            f"{settings.hard_limit}. Raise ARL_HARD_LIMIT only to a count the owner agreed."
-        )
+        _budget_stop(settings, exc)
     _import(settings, [folder])
     typer.echo(f"run folder: {folder}")
 
@@ -201,6 +212,58 @@ def train_grpo_cmd(
     tasks = split_tasks(Split.TRAIN)
     summary = asyncio.run(train_grpo(config, tasks, grader, run_id, runs_dir(settings)))
     typer.echo(f"run {summary.id}: {summary.notes}")
+
+
+@frontier.command("check")
+def frontier_check() -> None:
+    """Which Azure deployments are configured. No network call; never shows a URL or a key."""
+    settings = _settings()
+    try:
+        checks = check_targets(settings.azure_env_file)
+    except ConfigError as exc:
+        _fail(str(exc))
+    for c in checks:
+        v1 = "yes" if c.openai_v1_path else "NO"
+        missing = ", ".join(c.missing) or "none"
+        typer.echo(
+            f"{c.deployment.value:9} model={c.model or '-'}  /openai/v1={v1}  missing={missing}"
+        )
+
+
+@frontier.command("plan")
+def frontier_plan(
+    plan: Annotated[EvalPlan, typer.Option(help="small: 30 tasks; full: 120")] = EvalPlan.SMALL,
+    trials: Annotated[int, typer.Option(min=1)] = 4,
+) -> None:
+    """Agent calls one model's evaluation makes: hard cap, expected, rough tokens. No call."""
+    typer.echo(call_plan(plan, trials).model_dump_json(indent=2))
+
+
+@frontier.command("smoke")
+def frontier_smoke(
+    deployment: Annotated[AzureDeployment, typer.Argument(help="Azure deployment")],
+) -> None:
+    """Exactly ONE real call: auth, and whether the model calls verify_customer correctly."""
+    settings = _settings()
+    try:
+        result = smoke(settings, deployment)
+    except ConfigError as exc:
+        _fail(str(exc))
+    except (BudgetExceededError, ProviderStoppedError) as exc:
+        _budget_stop(settings, exc)
+    except httpx.HTTPStatusError as exc:
+        _fail(f"the endpoint answered HTTP {exc.response.status_code} (call counted)")
+    except httpx.HTTPError as exc:
+        _fail(f"no answer from the endpoint: {type(exc).__name__} (call counted)")
+    out = settings.data_dir / "frontier" / f"smoke-{deployment.value}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    typer.echo(
+        f"{deployment.value} ({result.model}): tool calls {result.tool_calls or 'none'}, "
+        f"verify_customer correct: {result.verify_call_correct}, "
+        f"tokens {result.prompt_tokens} in / {result.completion_tokens} out, "
+        f"{result.latency_ms:.0f} ms. Saved {out}"
+    )
 
 
 @app.command("import")

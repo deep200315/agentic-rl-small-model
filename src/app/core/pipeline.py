@@ -12,13 +12,8 @@ from pathlib import Path
 from app.config import Settings
 from app.core.env.kaavali import Agent, Provenance, ScriptedAgent, Task
 from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
-from app.core.eval.agents import (
-    ConfigError,
-    CustomerChoice,
-    customer_factory,
-    frontier_agent,
-    policy_agent,
-)
+from app.core.eval.agents import CustomerChoice, customer_factory, frontier_agent, policy_agent
+from app.core.eval.client import ConfigError
 from app.core.eval.metrics import AgentFactory, CostModel, evaluate, summarize
 from app.core.grpo.algo import SoftmaxTable, TableState
 from app.core.grpo.toy import ToyAgent

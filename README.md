@@ -164,6 +164,7 @@ Details and what the smoke stage still has to confirm: [gpu/README.md](gpu/READM
 | `arl train-toy --reward verifiable\|judge\|mix [--steps N] [--seed S]` | Toy GRPO run in the real environment, with the fake judge |
 | `arl eval --agent scripted\|toy\|policy\|frontier [--plan small\|full] [--trials K] [--limit N] [--role R] [--customer scripted\|llm]` | Task success, pass^k and cost per resolved ticket on held-out tasks (30 by default, 120 with `--plan full`) |
 | `arl grpo-plan --reward R` | Episodes and real judge calls a GPU GRPO run will make |
+| `arl frontier check` / `frontier plan [--plan P]` / `frontier smoke DEPLOYMENT` | Azure frontier: configuration (no call), call counts (no call), one-call smoke test |
 | `arl train-sft` / `arl train-grpo --reward R` | GPU only: SFT and GRPO (see `gpu/`) |
 | `arl import FOLDER...` | Load run folders (for example from the GPU host) into the database |
 | `arl runs` / `arl budget` | Stored runs; real calls used against the limit |
@@ -182,12 +183,47 @@ OpenAI-compatible client: the frontier model, the trained model, the judge and t
   across restarts.
 - The client stops on the first HTTP 401, 403 or 429 and reports the calls used.
 
-The frontier adapter is built but needs `ARL_FRONTIER_BASE_URL`, `ARL_FRONTIER_MODEL`, the key and
-the provider's prices with their source (see `.env.example`). It stays at `ARL_HARD_LIMIT=0` until
-the owner agrees a provider and a call count:
+**Frontier model.** The frontier model is one of the owner's Azure AI Foundry deployments, set with
+`ARL_FRONTIER_DEPLOYMENT`: `deepseek` (DeepSeek-V4-Pro), `gpt4o`, `luna` (gpt-6-luna) or `sol`
+(gpt-6.1-sol). The endpoints and keys are read from `../.env.azure` (`ARL_AZURE_ENV_FILE`) through
+settings and never printed. Any other OpenAI-compatible endpoint also works, through
+`ARL_FRONTIER_BASE_URL` / `_MODEL` / `_API_KEY`. Pricing needs `ARL_FRONTIER_USD_PER_M_PROMPT`,
+`_COMPLETION` and `ARL_FRONTIER_PRICE_SOURCE`. From cheapest to dearest:
 
 ```bash
-ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier --trials 4
+uv run arl frontier check
+```
+
+No network call. It shows which deployments are configured, without URLs or keys.
+
+```bash
+uv run arl frontier plan --plan small
+```
+
+No network call. It prints the agent calls of one model's evaluation:
+
+| plan | episodes | expected calls | hard cap |
+| --- | --- | --- | --- |
+| small (30 tasks × 4 trials) | 120 | 492 | 2,160 |
+| full (120 tasks × 4 trials) | 480 | 1,968 | 8,640 |
+
+- **Expected** is what Kaavali's scripted agent makes on the same tasks.
+- **The hard cap** is enforced by the evaluation loop: at most 3 customer messages × 6 agent calls
+  per episode.
+- The plan also prints a rough token estimate (characters ÷ 4).
+
+```bash
+ARL_HARD_LIMIT=1 uv run arl frontier smoke sol
+```
+
+This makes exactly one real call. It sends one conversation, a lost card up to the customer's
+verification details, and checks two things: that the key works, and that the model calls
+`verify_customer` with the right arguments. The result goes to `.arl/frontier/smoke-<deployment>.json`.
+
+The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
+
+```bash
+ARL_FRONTIER_DEPLOYMENT=<deployment> ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier
 ```
 
 ## GPU stage (vast.ai; not run yet)

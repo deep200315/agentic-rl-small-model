@@ -1,11 +1,21 @@
 """Settings from the environment (prefix ARL_). Validated once at startup."""
 
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AzureDeployment(StrEnum):
+    """The owner's Azure AI Foundry deployments (ENGINEERING.md §6)."""
+
+    DEEPSEEK = "deepseek"  # DeepSeek-V4-Pro
+    GPT4O = "gpt4o"  # gpt-4o
+    LUNA = "luna"  # gpt-6-luna
+    SOL = "sol"  # gpt-6.1-sol
 
 
 class Settings(BaseSettings):
@@ -23,7 +33,11 @@ class Settings(BaseSettings):
     hard_limit: Annotated[int, Field(ge=0)] = 0
     ledger_path: Path = Path(".arl/llm_ledger.json")
     request_timeout_s: Annotated[float, Field(gt=0)] = 60.0
-    # The frontier API model the trained model is compared with (OpenAI-compatible).
+    # The frontier API model the trained model is compared with: one of the owner's Azure
+    # deployments, read from azure_env_file (keys as SecretStr, never printed), or any
+    # OpenAI-compatible endpoint given by the ARL_FRONTIER_BASE_URL / _MODEL / _API_KEY below.
+    frontier_deployment: AzureDeployment | None = None
+    azure_env_file: Path = Path("../.env.azure")
     frontier_base_url: str | None = None
     frontier_model: str | None = None
     frontier_api_key: SecretStr | None = None

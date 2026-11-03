@@ -12,6 +12,12 @@ from app.schemas.run import CostBasis, EvalRole, EvalSummary
 
 AgentFactory = Callable[[Task, int], Agent]
 
+# Caps per evaluation episode, so a model's calls are bounded: Kaavali's scripted customer sends
+# at most 3 messages (the opening, its verification details, and the details once more if asked
+# again), and each customer message allows at most 6 agent calls. At most 18 calls per episode.
+MAX_CUSTOMER_TURNS = 3
+MAX_AGENT_STEPS = 6
+
 
 @dataclass(frozen=True)
 class CostModel:
@@ -104,6 +110,8 @@ def evaluate(
             make_agent(task, trial),
             trial=trial,
             customer=make_customer(task) if make_customer else None,
+            max_turns=MAX_CUSTOMER_TURNS,
+            max_agent_steps=MAX_AGENT_STEPS,
         )
         for task in tasks
         for trial in range(trials)
