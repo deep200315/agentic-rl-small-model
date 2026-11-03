@@ -426,7 +426,8 @@ make check
 - the secret scan;
 - `runlog validate-all results`.
 
-It passes from a fresh clone, as long as `04-kaavali` is cloned next to this folder. `make test`
+It passes from a fresh clone, as long as `04-kaavali`, `00-runlog` and `00-vastgpu` are cloned
+next to this folder. `make test`
 runs the tests alone and `make coverage` the tests with coverage.
 
 The tests live in one folder per marker (ENGINEERING.md §12); the marker comes from the folder.

@@ -20,7 +20,7 @@
 project = "agentic-rl-small-model"
 remote_dir = "/workspace/08-agentic-rl-small-model"
 
-# The path dependencies (../04-kaavali, ../00-runlog) unpack next to the project.
+# The path dependencies (../04-kaavali, ../00-runlog, ../00-vastgpu) unpack next to the project.
 [[extra_repo]]
 path = "../04-kaavali"
 remote_dir = "/workspace/04-kaavali"
@@ -28,6 +28,11 @@ remote_dir = "/workspace/04-kaavali"
 [[extra_repo]]
 path = "../00-runlog"
 remote_dir = "/workspace/00-runlog"
+
+# vastgpu is only a dev dependency, but `uv sync --locked` needs every path source in the lock.
+[[extra_repo]]
+path = "../00-vastgpu"
+remote_dir = "/workspace/00-vastgpu"
 
 [[stage]]
 name = "weights"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare a Kaggle GPU session (2x T4 16 GB, fp16 only) for the stages in gpu/kaggle/stage.sh.
-# Runs from this repo, with Kaavali (04-kaavali) and runlog (00-runlog) next to it, as the
-# path dependencies expect:
+# Runs from this repo, with Kaavali (04-kaavali), runlog (00-runlog) and vastgpu (00-vastgpu)
+# next to it, as the path dependencies in uv.lock expect:
 #
 #   bash gpu/kaggle/setup.sh            add JUDGE=1 in week 2 for the judge's vLLM
 #
@@ -32,7 +32,7 @@ die() {
 [[ -f /tmp/arl-session-start ]] || date +%s >/tmp/arl-session-start
 
 cd "$REPO"
-for sibling in ../04-kaavali ../00-runlog; do
+for sibling in ../04-kaavali ../00-runlog ../00-vastgpu; do
   [[ -d "$sibling" ]] || die "copy $(basename "$sibling") next to this folder first"
 done
 
