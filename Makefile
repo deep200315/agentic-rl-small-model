@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test coverage secret-scan check run web web-build demo
+.PHONY: install lint typecheck test coverage secret-scan validate-results check run web web-build demo
 
 install:
 	uv sync --locked
@@ -23,9 +23,13 @@ coverage:
 secret-scan:
 	uv run arl secret-scan
 
+# Every committed experiment log (results/) against runlog's schema and guarantees.
+validate-results:
+	uv run runlog validate-all results
+
 # Everything a change must pass, from a fresh clone: install, format and lint, types, tests
-# with the coverage floor on core/, and the secret scan.
-check: install lint typecheck coverage secret-scan
+# with the coverage floor on core/, the secret scan and the committed experiment logs.
+check: install lint typecheck coverage secret-scan validate-results
 
 run:
 	uv run arl serve

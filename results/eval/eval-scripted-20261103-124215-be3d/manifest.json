@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "run_id": "eval-scripted-20261103-124215-be3d",
+  "project": "08-agentic-rl-small-model",
+  "experiment": "eval",
+  "command": [
+    "/Users/deeptanushkapaka/Downloads/nvidia-portfolio/08-agentic-rl-small-model/.venv/bin/arl",
+    "demo"
+  ],
+  "started_at": "2026-11-03T12:42:15.408758Z",
+  "ended_at": "2026-11-03T12:42:15.835990Z",
+  "status": "succeeded",
+  "git": {
+    "commit": "5a1337b4f7ed5d0aa2903c2325b2359806af4da9",
+    "dirty": true
+  },
+  "config": {
+    "agent": "scripted",
+    "model": "kaavali scripted agent (gullibility 0.5, noise 0.1)",
+    "plan": "small",
+    "trials": 4,
+    "tasks": 30,
+    "customer": "scripted",
+    "role": "frontier"
+  },
+  "config_sha256": "cd0c7c4ba5888b64e1dfc011e53fb91c82a0b0687649e174e97b43327dcd5db4",
+  "seed": null,
+  "dataset": {
+    "name": "kaavali-held-out-small",
+    "version": "kaavali 0.1.0",
+    "sha256": "f39d4ad19136e712e42b7685609c7a74a5fdca330c53d57bf565cf8e6a11c95e",
+    "item_count": 30
+  },
+  "models": {
+    "agent": {
+      "provider": "fake",
+      "deployment": "kaavali-scripted-agent",
+      "model": null
+    }
+  },
+  "prices": null,
+  "budget": {
+    "hard_limit": 0,
+    "ledger_path": ".arl/llm_ledger.json",
+    "ledger_before": 5,
+    "ledger_after": 5,
+    "note": "fake agent: no real calls"
+  },
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit",
+    "python": "3.12.16",
+    "cpu": "Apple M6",
+    "gpus": [],
+    "image": null,
+    "image_digest": null,
+    "dph": null,
+    "instance_id": null
+  },
+  "log_payloads": false,
+  "error": null,
+  "backfilled": false,
+  "nulls": [
+    {
+      "field": "prices",
+      "reason": "no price table set for this run: costs are unpriced"
+    },
+    {
+      "field": "calls[*].request_id",
+      "reason": "Kaavali's client does not expose response headers, so request ids are not read"
+    }
+  ]
+}

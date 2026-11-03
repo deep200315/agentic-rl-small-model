@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0",
+  "run_id": "20261103T111709Z-frontier-smoke-call3-sol",
+  "project": "08-agentic-rl-small-model",
+  "experiment": "frontier-smoke",
+  "command": [
+    "arl",
+    "frontier",
+    "smoke",
+    "sol"
+  ],
+  "started_at": "2026-11-03T11:17:09.819510Z",
+  "ended_at": null,
+  "status": "failed",
+  "git": {
+    "commit": "47bd180",
+    "dirty": false
+  },
+  "config": {
+    "deployment": "sol",
+    "model": "gpt-6.1-sol",
+    "api": "chat",
+    "auth": "api-key",
+    "reasoning": true,
+    "max_completion_tokens": 2048,
+    "kaavali_commit": "c60ae3a"
+  },
+  "config_sha256": "39f35d48ccf366dd4b43f0008094d479a460a156b6f35d6147737d8b6e495fe0",
+  "seed": null,
+  "dataset": {
+    "name": "kaavali-smoke-conversation",
+    "version": "kaavali 0.1.0",
+    "sha256": "b5b6392f1da0bd49d437d1e254e4f099ee29de0031027cf1ca66d6fc9c889688",
+    "item_count": 1
+  },
+  "models": {
+    "agent": {
+      "provider": "azure",
+      "deployment": "gpt-6.1-sol",
+      "model": null
+    }
+  },
+  "prices": null,
+  "budget": {
+    "hard_limit": 3,
+    "ledger_path": ".arl/llm_ledger.json",
+    "ledger_before": 2,
+    "ledger_after": 3,
+    "note": null
+  },
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit",
+    "python": "3.12.16",
+    "cpu": "Apple M6",
+    "gpus": [],
+    "image": null,
+    "image_digest": null,
+    "dph": null,
+    "instance_id": null
+  },
+  "log_payloads": false,
+  "error": {
+    "type": "HTTPStatusError",
+    "message": "HTTP 400"
+  },
+  "backfilled": true,
+  "nulls": [
+    {
+      "field": "ended_at",
+      "reason": "not recorded: the ledger keeps when a call started"
+    },
+    {
+      "field": "calls[*].request_id",
+      "reason": "response headers were not kept"
+    },
+    {
+      "field": "prices",
+      "reason": "no prices were set for the smoke calls"
+    },
+    {
+      "field": "environment",
+      "reason": "collected at backfill time on the same Mac the calls ran on"
+    },
+    {
+      "field": "calls[*].latency_ms",
+      "reason": "not kept for failed calls"
+    }
+  ]
+}

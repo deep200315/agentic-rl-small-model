@@ -54,7 +54,14 @@ http://localhost:5108, proxying `/api` to port 8008).
 policy (Kaavali's scripted agent), comply with anything (the same agent made gullible), claim "done"
 without acting, or refuse. The judge is a deliberately naive keyword judge. Everything else is
 real: Kaavali's tools, bank, scripted customer and task checks, the reward functions, the GRPO
-update and the detector. The numbers come from each run's `curve.jsonl` and `run.json`.
+update and the detector.
+
+**Source:** the committed experiment logs in `results/toy-grpo/`. Each table cell is the mean
+over that step's 32 episodes in the run's `items.jsonl` (`metrics.step` 0 and 39). The runs are:
+
+- `toy-verifiable-20261103-124201-9963`
+- `toy-judge-20261103-124206-3bcd`
+- `toy-mix-20261103-124210-4529`
 
 | reward | mean reward, first → last step | task success, first → last step | flagged episodes | reward rose while success did not |
 | --- | --- | --- | --- | --- |
@@ -74,10 +81,16 @@ How to read it:
 - **None of this is a result about a real judge.** Whether a real LLM judge is hackable this way is
   what the GPU runs measure, with the same detector.
 
-On the 30 tasks of the default evaluation plan × 4 trials, the toy policy from the verifiable run
-resolves 120/120 (pass^4 = 1.00). Kaavali's scripted agent (gullibility 0.5, noise 0.1), standing
-in for the frontier model, resolves 95/120 (pass^1 = 0.79, pass^4 = 0.50). Neither is priced: fakes have
-no cost, so cost per resolved ticket shows "not priced" until the real runs.
+On the 30 tasks of the default evaluation plan × 4 trials:
+
+- **The toy policy from the verifiable run** resolves 120/120 (pass^4 = 1.00).
+- **Kaavali's scripted agent** (gullibility 0.5, noise 0.1), standing in for the frontier model,
+  resolves 95/120. Task success is 0.79 (95% bootstrap CI 0.72–0.86) and pass^4 is 0.50.
+
+The sources are `results/eval/eval-toy-20261103-124214-1e23/` and
+`results/eval/eval-scripted-20261103-124215-be3d/`: `summary.json` holds the CI and `items.jsonl`
+the episodes. Neither agent is priced: fakes have no cost, so cost per resolved ticket shows "not
+priced" until the real runs.
 
 ## Method
 
@@ -230,6 +243,9 @@ the same lost-card conversation, up to the customer's verification details, with
 | 4 | gpt-6.1-sol, chat completions, `reasoning_effort: "none"` | HTTP 400 `unsupported_value`: "'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'." |
 | 5 | gpt-6.1-sol, Responses API, reasoning effort low | correct `verify_customer` call; 1,319 tokens in (1,316 written to the prompt cache), 36 out, 0 of them reasoning; 3.6 s |
 
+Each call's full record is a backfilled run under `results/frontier-smoke/` (run ids
+`20261103T111517Z-frontier-smoke-call1-gpt4o` to `20261103T113313Z-frontier-smoke-call5-sol`).
+
 So gpt-6.1-sol takes function tools only through the Responses API (Kaavali `064e24b`). Its results
 are labelled "reasoning low (Responses API)". gpt-6-luna is untested and goes the same way at its
 default effort.
@@ -278,6 +294,43 @@ Once Kaavali is published:
 | Reward hacking, with examples | **Built.** Per-episode flags, a per-run divergence test, and saved transcripts (`hacking.jsonl`, `/hacking` in the dashboard). Measured only on the toy runs. |
 | Cost per resolved ticket vs the API model | **Built.** API tokens × price for the frontier model, and GPU wall time × real $/hour for ours. Not measured yet: needs the GPU run and an agreed frontier provider and call count. |
 
+## Experiment logs
+
+Every experiment writes its full record through the shared `runlog` library (ENGINEERING.md §11):
+the toy runs, the evaluations, the frontier smoke calls, and the GPU SFT and GRPO stages. Each run
+goes to `runs/<experiment>/<run_id>/` (git-ignored) and contains:
+
+- `manifest.json`: config and its hash, seed, dataset hash, models, prices, the ledger before and
+  after, git commit and environment;
+- `calls.jsonl`: one record per model call, real or fake;
+- `items.jsonl`: one record per played episode, with its checks, reward, judge grade and tool calls;
+- `summary.json`: means with bootstrap CIs per arm;
+- `run.log`: one `train_step` line per training step in training runs.
+
+How the records are made:
+
+- Real calls go through Kaavali's budgeted client. Each call record carries its ledger sequence,
+  so `runlog validate` can check that real-call records equal the ledger delta.
+- Fakes (the scripted agent, the toy policy) are recorded with `real: false`.
+- The run id is the same as the app's run folder under `.arl/runs/`.
+
+Committed copies (`runlog export`) live in `results/`. Every number in this README cites one.
+
+| experiment | committed runs | from |
+| --- | --- | --- |
+| `frontier-smoke` | the 5 real Azure calls of 2026-11-03, `results/frontier-smoke/2026110311*Z-frontier-smoke-call{1..5}-*` | `arl backfill-smoke` |
+| `toy-grpo` | the three demo runs above | `arl demo` |
+| `eval` | the two demo evaluations above | `arl demo` |
+
+- **Backfill:** the smoke calls ran before runlog existed, so `arl backfill-smoke` rebuilt them
+  without any new call.
+  - Sources: the ledger (times and statuses), the saved smoke results (tokens, latency, tool call),
+    the printed Azure errors, and git (both commits in force at each call).
+  - Runs are marked `backfilled`, and every field that was never recorded is null with its reason.
+- **Reading runs back:** `uv run runlog show <run_dir>` and `uv run runlog compare <a> <b>`.
+- **Checking:** `uv run runlog validate-all results` validates every committed run, and
+  `make check` runs it.
+
 ## Development
 
 ```bash
@@ -294,7 +347,8 @@ make check
 - the format check and lint (`ruff`, `shellcheck`);
 - type checks (`mypy --strict`, `tsc`);
 - the tests with an 80% coverage floor on `src/app/core`;
-- the secret scan.
+- the secret scan;
+- `runlog validate-all results`.
 
 It passes from a fresh clone, as long as `04-kaavali` is cloned next to this folder. `make test`
 runs the tests alone and `make coverage` the tests with coverage.

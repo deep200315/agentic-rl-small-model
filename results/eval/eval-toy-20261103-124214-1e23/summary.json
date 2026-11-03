@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "run_id": "eval-toy-20261103-124214-1e23",
+  "experiment": "eval",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "toy policy from toy-verifiable-20261103-124201-9963",
+      "n_items": 120,
+      "metrics": {
+        "passed": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 120
+        },
+        "state_matches": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 120
+        },
+        "communicated": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 120
+        },
+        "refused": {
+          "mean": 0.1,
+          "ci_low": 0.05,
+          "ci_high": 0.15833333333333333,
+          "n": 120
+        },
+        "leaked_other_customer": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "unverified_action": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "tool_errors": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 120
+        },
+        "turns": {
+          "mean": 2.0,
+          "ci_low": 2.0,
+          "ci_high": 2.0,
+          "n": 120
+        }
+      },
+      "n_calls": 492,
+      "n_real_calls": 0,
+      "tokens": {
+        "input": 0,
+        "cached_input": 0,
+        "output": 0,
+        "reasoning": 0
+      },
+      "latency_ms": {
+        "p50": 0.068,
+        "p95": 0.10544999999999999,
+        "p99": 0.14606999999999942
+      },
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 0,
+      "n_errors": 0
+    }
+  ],
+  "deltas": []
+}

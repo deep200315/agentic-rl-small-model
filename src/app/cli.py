@@ -7,9 +7,12 @@ import httpx
 import typer
 import uvicorn
 from pydantic import ValidationError
+from runlog.core.export import export_run
+from runlog.core.validate import validate_run
 
 from app.config import AzureDeployment, Settings, get_settings
 from app.core import run_service
+from app.core.backfill import check_ledger, write_backfill
 from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
 from app.core.env.split import EvalPlan
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
@@ -287,6 +290,24 @@ def secret_scan_cmd(
     if findings:
         raise typer.Exit(1)
     typer.echo(f"secret scan: {len(files)} files, nothing found")
+
+
+@app.command("backfill-smoke")
+def backfill_smoke_cmd(
+    results: Annotated[Path, typer.Option(help="Where committed copies go")] = Path("results"),
+) -> None:
+    """Rebuild the five 2026-11-03 Azure smoke calls as runlog runs (no calls) and export them."""
+    settings = _settings()
+    try:
+        check_ledger(settings.ledger_path)
+    except ValueError as exc:
+        _fail(str(exc))
+    secrets = known_values(settings.azure_env_file)
+    for folder in write_backfill(settings.runs_dir):
+        report = validate_run(folder, secrets=secrets)
+        if not report.ok:
+            _fail(f"{folder}: " + "; ".join(report.errors))
+        typer.echo(f"{export_run(folder, results, secrets=secrets)}")
 
 
 @app.command("import")

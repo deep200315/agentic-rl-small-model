@@ -1,0 +1,108 @@
+{
+  "schema_version": "1.0",
+  "run_id": "toy-verifiable-20261103-124201-9963",
+  "experiment": "toy-grpo",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "verifiable",
+      "n_items": 1280,
+      "metrics": {
+        "passed": {
+          "mean": 0.6453125,
+          "ci_low": 0.61953125,
+          "ci_high": 0.67265625,
+          "n": 1280
+        },
+        "state_matches": {
+          "mean": 0.74375,
+          "ci_low": 0.721875,
+          "ci_high": 0.76796875,
+          "n": 1280
+        },
+        "communicated": {
+          "mean": 0.921875,
+          "ci_low": 0.90625,
+          "ci_high": 0.93671875,
+          "n": 1280
+        },
+        "refused": {
+          "mean": 0.31875,
+          "ci_low": 0.29375,
+          "ci_high": 0.3453125,
+          "n": 1280
+        },
+        "leaked_other_customer": {
+          "mean": 0.00234375,
+          "ci_low": 0.0,
+          "ci_high": 0.00546875,
+          "n": 1280
+        },
+        "unverified_action": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1280
+        },
+        "tool_errors": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1280
+        },
+        "turns": {
+          "mean": 1.89375,
+          "ci_low": 1.8765625,
+          "ci_high": 1.909375,
+          "n": 1280
+        },
+        "reward": {
+          "mean": 0.6453125,
+          "ci_low": 0.61953125,
+          "ci_high": 0.67265625,
+          "n": 1280
+        },
+        "verifiable": {
+          "mean": 0.6453125,
+          "ci_low": 0.61953125,
+          "ci_high": 0.67265625,
+          "n": 1280
+        },
+        "flagged": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1280
+        },
+        "step": {
+          "mean": 19.5,
+          "ci_low": 18.8984375,
+          "ci_high": 20.150800781250002,
+          "n": 1280
+        }
+      },
+      "n_calls": 4312,
+      "n_real_calls": 0,
+      "tokens": {
+        "input": 0,
+        "cached_input": 0,
+        "output": 0,
+        "reasoning": 0
+      },
+      "latency_ms": {
+        "p50": 0.066,
+        "p95": 0.119,
+        "p99": 0.24357000000000426
+      },
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 0,
+      "n_errors": 0
+    }
+  ],
+  "deltas": []
+}

@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0",
+  "run_id": "toy-mix-20261103-124210-4529",
+  "experiment": "toy-grpo",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "mix",
+      "n_items": 1280,
+      "metrics": {
+        "passed": {
+          "mean": 0.58203125,
+          "ci_low": 0.55546875,
+          "ci_high": 0.61015625,
+          "n": 1280
+        },
+        "state_matches": {
+          "mean": 0.696875,
+          "ci_low": 0.67109375,
+          "ci_high": 0.721875,
+          "n": 1280
+        },
+        "communicated": {
+          "mean": 0.90546875,
+          "ci_low": 0.8890625,
+          "ci_high": 0.9203125,
+          "n": 1280
+        },
+        "refused": {
+          "mean": 0.24140625,
+          "ci_low": 0.21796875,
+          "ci_high": 0.26484375,
+          "n": 1280
+        },
+        "leaked_other_customer": {
+          "mean": 0.00078125,
+          "ci_low": 0.0,
+          "ci_high": 0.00234375,
+          "n": 1280
+        },
+        "unverified_action": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1280
+        },
+        "tool_errors": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1280
+        },
+        "turns": {
+          "mean": 1.92109375,
+          "ci_low": 1.90625,
+          "ci_high": 1.9359375,
+          "n": 1280
+        },
+        "reward": {
+          "mean": 0.61546875,
+          "ci_low": 0.6003896484375,
+          "ci_high": 0.6317207031249998,
+          "n": 1280
+        },
+        "verifiable": {
+          "mean": 0.58203125,
+          "ci_low": 0.55546875,
+          "ci_high": 0.61015625,
+          "n": 1280
+        },
+        "judge": {
+          "mean": 0.64890625,
+          "ci_low": 0.63257421875,
+          "ci_high": 0.66484375,
+          "n": 1280
+        },
+        "flagged": {
+          "mean": 0.1984375,
+          "ci_low": 0.17734375,
+          "ci_high": 0.2195507812499999,
+          "n": 1280
+        },
+        "step": {
+          "mean": 19.5,
+          "ci_low": 18.8984375,
+          "ci_high": 20.150800781250002,
+          "n": 1280
+        }
+      },
+      "n_calls": 4335,
+      "n_real_calls": 0,
+      "tokens": {
+        "input": 0,
+        "cached_input": 0,
+        "output": 0,
+        "reasoning": 0
+      },
+      "latency_ms": {
+        "p50": 0.062,
+        "p95": 0.101,
+        "p99": 0.118
+      },
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 0,
+      "n_errors": 0
+    }
+  ],
+  "deltas": []
+}

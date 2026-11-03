@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "run_id": "20261103T111517Z-frontier-smoke-call1-gpt4o",
+  "experiment": "frontier-smoke",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "gpt-4o",
+      "n_items": 1,
+      "metrics": {
+        "verify_call_correct": {
+          "mean": 1.0,
+          "ci_low": 1.0,
+          "ci_high": 1.0,
+          "n": 1
+        }
+      },
+      "n_calls": 1,
+      "n_real_calls": 1,
+      "tokens": {
+        "input": 1314,
+        "cached_input": 0,
+        "output": 32,
+        "reasoning": 0
+      },
+      "latency_ms": {
+        "p50": 2039.934,
+        "p95": 2039.934,
+        "p99": 2039.934
+      },
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 1,
+      "n_errors": 0
+    }
+  ],
+  "deltas": []
+}

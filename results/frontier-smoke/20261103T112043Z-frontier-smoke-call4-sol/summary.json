@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "run_id": "20261103T112043Z-frontier-smoke-call4-sol",
+  "experiment": "frontier-smoke",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "arms": [
+    {
+      "arm": "gpt-6.1-sol (reasoning off)",
+      "n_items": 1,
+      "metrics": {
+        "verify_call_correct": {
+          "mean": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "n": 1
+        }
+      },
+      "n_calls": 1,
+      "n_real_calls": 1,
+      "tokens": {
+        "input": 0,
+        "cached_input": 0,
+        "output": 0,
+        "reasoning": 0
+      },
+      "latency_ms": null,
+      "cost_usd": 0.0,
+      "cost_per_item_usd": 0.0,
+      "n_unpriced_calls": 1,
+      "n_errors": 2
+    }
+  ],
+  "deltas": []
+}

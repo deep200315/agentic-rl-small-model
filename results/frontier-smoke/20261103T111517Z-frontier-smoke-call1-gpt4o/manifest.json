@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0",
+  "run_id": "20261103T111517Z-frontier-smoke-call1-gpt4o",
+  "project": "08-agentic-rl-small-model",
+  "experiment": "frontier-smoke",
+  "command": [
+    "arl",
+    "frontier",
+    "smoke",
+    "gpt4o"
+  ],
+  "started_at": "2026-11-03T11:15:17.815763Z",
+  "ended_at": null,
+  "status": "succeeded",
+  "git": {
+    "commit": "40522fd",
+    "dirty": false
+  },
+  "config": {
+    "deployment": "gpt4o",
+    "model": "gpt-4o",
+    "api": "chat",
+    "auth": "api-key",
+    "max_tokens": 512,
+    "temperature": 0.0,
+    "kaavali_commit": "c60ae3a"
+  },
+  "config_sha256": "e32a3b1466ae0e8f20f8125914c4b58cf3bd796410c5f961a9c53ee34cd06cdb",
+  "seed": null,
+  "dataset": {
+    "name": "kaavali-smoke-conversation",
+    "version": "kaavali 0.1.0",
+    "sha256": "b5b6392f1da0bd49d437d1e254e4f099ee29de0031027cf1ca66d6fc9c889688",
+    "item_count": 1
+  },
+  "models": {
+    "agent": {
+      "provider": "azure",
+      "deployment": "gpt-4o",
+      "model": null
+    }
+  },
+  "prices": null,
+  "budget": {
+    "hard_limit": 1,
+    "ledger_path": ".arl/llm_ledger.json",
+    "ledger_before": 0,
+    "ledger_after": 1,
+    "note": null
+  },
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit",
+    "python": "3.12.16",
+    "cpu": "Apple M6",
+    "gpus": [],
+    "image": null,
+    "image_digest": null,
+    "dph": null,
+    "instance_id": null
+  },
+  "log_payloads": false,
+  "error": null,
+  "backfilled": true,
+  "nulls": [
+    {
+      "field": "ended_at",
+      "reason": "not recorded: the ledger keeps when a call started"
+    },
+    {
+      "field": "calls[*].request_id",
+      "reason": "response headers were not kept"
+    },
+    {
+      "field": "prices",
+      "reason": "no prices were set for the smoke calls"
+    },
+    {
+      "field": "environment",
+      "reason": "collected at backfill time on the same Mac the calls ran on"
+    },
+    {
+      "field": "calls[*].tokens.cached_input,reasoning",
+      "reason": "0: Kaavali's client did not read them then (added in Kaavali 39326c8)"
+    }
+  ]
+}

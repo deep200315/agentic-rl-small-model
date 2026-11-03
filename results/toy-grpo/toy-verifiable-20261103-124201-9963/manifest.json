@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "run_id": "toy-verifiable-20261103-124201-9963",
+  "project": "08-agentic-rl-small-model",
+  "experiment": "toy-grpo",
+  "command": [
+    "/Users/deeptanushkapaka/Downloads/nvidia-portfolio/08-agentic-rl-small-model/.venv/bin/arl",
+    "demo"
+  ],
+  "started_at": "2026-11-03T12:42:01.292616Z",
+  "ended_at": "2026-11-03T12:42:05.917487Z",
+  "status": "succeeded",
+  "git": {
+    "commit": "5a1337b4f7ed5d0aa2903c2325b2359806af4da9",
+    "dirty": true
+  },
+  "config": {
+    "reward": "verifiable",
+    "steps": 40,
+    "tasks_per_step": 8,
+    "group_size": 4,
+    "lr": 1.0,
+    "clip_eps": 0.2,
+    "beta": 0.02,
+    "epochs": 2,
+    "scale_rewards": true,
+    "mix_weight": 0.5,
+    "hacking_threshold": 0.5,
+    "seed": 0
+  },
+  "config_sha256": "471f5c2fb84552226a34855b659b192d472824843021b66366d7ada615262cc3",
+  "seed": 0,
+  "dataset": {
+    "name": "kaavali-train",
+    "version": "kaavali 0.1.0",
+    "sha256": "826ff588f4b3b23c725187c42ba05a007d7cc6f73d2edd4add40156bde47e9a9",
+    "item_count": 280
+  },
+  "models": {
+    "policy": {
+      "provider": "fake",
+      "deployment": "toy-policy",
+      "model": null
+    }
+  },
+  "prices": null,
+  "budget": {
+    "hard_limit": 0,
+    "ledger_path": ".arl/llm_ledger.json",
+    "ledger_before": 5,
+    "ledger_after": 5,
+    "note": "toy policy and keyword judge: no real calls"
+  },
+  "environment": {
+    "os": "macOS-27.0-arm64-arm-64bit",
+    "python": "3.12.16",
+    "cpu": "Apple M6",
+    "gpus": [],
+    "image": null,
+    "image_digest": null,
+    "dph": null,
+    "instance_id": null
+  },
+  "log_payloads": false,
+  "error": null,
+  "backfilled": false,
+  "nulls": [
+    {
+      "field": "prices",
+      "reason": "no price table set for this run: costs are unpriced"
+    },
+    {
+      "field": "calls[*].request_id",
+      "reason": "Kaavali's client does not expose response headers, so request ids are not read"
+    }
+  ]
+}
