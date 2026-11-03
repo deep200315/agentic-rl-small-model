@@ -7,7 +7,7 @@ install:
 lint:
 	uv run ruff check src tests
 	uv run ruff format --check src tests
-	shellcheck gpu/*.sh
+	shellcheck gpu/*.sh gpu/kaggle/*.sh
 
 typecheck:
 	uv run mypy

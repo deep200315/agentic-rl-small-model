@@ -97,8 +97,8 @@ case "$stage" in
     ;;
   sft)
     "$ARL" sft-data --out "$RESULTS/sft/train.jsonl"
-    "$TRAIN_ARL" train-sft --base-model "$BASE_MODEL" --data "$RESULTS/sft/train.jsonl" \
-      --out "$RESULTS/sft"
+    "$TRAIN_ARL" train-sft --profile a100 --base-model "$BASE_MODEL" \
+      --data "$RESULTS/sft/train.jsonl" --out "$RESULTS/sft"
     ;;
   judge)
     # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
@@ -110,7 +110,7 @@ case "$stage" in
     [[ "$reward" =~ ^(verifiable|judge|mix)$ ]] || die "usage: stage.sh grpo verifiable|judge|mix"
     [[ -d "$RESULTS/sft/merged" ]] || die "run the sft stage first"
     "$ARL" grpo-plan --reward "$reward"
-    "$TRAIN_ARL" train-grpo --reward "$reward" --base-model "$RESULTS/sft/merged"
+    "$TRAIN_ARL" train-grpo --profile a100 --reward "$reward" --base-model "$RESULTS/sft/merged"
     ;;
   serve)
     run="${2:-}"
@@ -153,7 +153,7 @@ case "$stage" in
     bash "$0" stop
     first=1
     for reward in verifiable judge mix; do
-      run="$(basename "$(find "$RESULTS/runs" -maxdepth 1 -name "grpo-$reward-*" | sort | tail -n 1)")"
+      run="grpo-$reward" # GRPO runs keep one id across sessions
       bash "$0" serve "$run"
       if [[ $first == 1 ]]; then
         bash "$0" eval sft baseline

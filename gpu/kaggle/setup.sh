@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Prepare a Kaggle GPU session (2x T4 16 GB, fp16 only) for the stages in gpu/kaggle/stage.sh.
+# Runs from this repo, with Kaavali (04-kaavali) and runlog (00-runlog) next to it, as the
+# path dependencies expect:
+#
+#   bash gpu/kaggle/setup.sh            add JUDGE=1 in week 2 for the judge's vLLM
+#
+# Kaggle's image has Python 3.13; ART's stack needs 3.12, so everything runs in uv-managed
+# Python 3.12 venvs under $ARL_VENVS (default /tmp/arl-venvs: not saved with the output, so
+# each session installs again). Safe to run again. It never reads a token or an API key.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+UV_VERSION="0.13.6"
+ART_SPEC="openpipe-art[backend]==0.5.23"
+JUDGE_VLLM_SPEC="${JUDGE_VLLM_SPEC:-vllm==0.25.1}" # ART's own vLLM version, which supports T4
+TORCH_INDEX="https://download.pytorch.org/whl/cu128"
+VENVS="${ARL_VENVS:-/tmp/arl-venvs}"
+UV="$HOME/.local/bin/uv"
+
+say() { printf '\n==> %s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+cd "$REPO"
+for sibling in ../04-kaavali ../00-runlog; do
+  [[ -d "$sibling" ]] || die "copy $(basename "$sibling") next to this folder first"
+done
+
+say "GPUs"
+command -v nvidia-smi >/dev/null || die "nvidia-smi not found: run this in a Kaggle GPU session"
+nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv
+
+say "uv $UV_VERSION"
+if [[ ! -x "$UV" ]]; then
+  curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" |
+    env UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh
+fi
+
+say "Project venv ($VENVS/project)"
+UV_PROJECT_ENVIRONMENT="$VENVS/project" "$UV" sync --locked --no-dev --managed-python
+
+say "Training venv ($VENVS/train): $ART_SPEC"
+[[ -x "$VENVS/train/bin/python" ]] || "$UV" venv --managed-python --python 3.12 "$VENVS/train"
+"$UV" pip install --python "$VENVS/train/bin/python" --extra-index-url "$TORCH_INDEX" \
+  --index-strategy unsafe-best-match -e ../04-kaavali -e ../00-runlog -e . "$ART_SPEC" pytest
+
+if [[ "${JUDGE:-0}" == 1 ]]; then
+  say "Judge venv ($VENVS/vllm): $JUDGE_VLLM_SPEC"
+  [[ -x "$VENVS/vllm/bin/python" ]] || "$UV" venv --managed-python --python 3.12 "$VENVS/vllm"
+  "$UV" pip install --python "$VENVS/vllm/bin/python" "$JUDGE_VLLM_SPEC"
+fi
+
+say "Versions"
+"$VENVS/train/bin/python" -c 'import importlib.metadata as m, torch
+for d in ("openpipe-art", "unsloth", "trl", "peft", "transformers", "torch", "bitsandbytes"):
+    print(d, m.version(d))
+print("bf16 supported:", torch.cuda.is_bf16_supported())'
+echo
+echo "Done. Next: bash gpu/kaggle/stage.sh smoke"

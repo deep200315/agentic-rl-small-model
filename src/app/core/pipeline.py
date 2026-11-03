@@ -46,6 +46,8 @@ from app.schemas.reward import RewardKind
 from app.schemas.run import CostBasis, EvalRole, RunKind, RunSummary
 
 POLICY_FILE = "policy.json"
+# Settings a resumed GRPO run may change (`episodes` and `judge_calls` follow from `steps`).
+RESUMABLE_CHANGES = frozenset({"steps", "episodes", "judge_calls"})
 EPISODES_FILE = "episodes.jsonl"
 
 
@@ -110,12 +112,17 @@ def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path | None:
 
 
 def check_resume(folder: Path, config: ArtGRPOConfig) -> None:
-    """Refuse to resume a run folder that was started with a different training config."""
+    """Refuse to resume a run folder that was started with a different training config.
+
+    Only `steps` may change: a resumed run can be trained further.
+    """
     if not (folder / RUN_FILE).is_file():
         return
     before = read_run(folder).summary.config
     now = config.model_dump(mode="json")
-    changed = sorted(k for k in now if k in before and before[k] != now[k])
+    changed = sorted(
+        k for k in now if k in before and before[k] != now[k] and k not in RESUMABLE_CHANGES
+    )
     if changed:
         raise ConfigError(
             f"{folder.name} was started with other {', '.join(changed)}: use a new --run-id"
@@ -164,6 +171,7 @@ def gpu_eval_trained(
     trials: int,
     plan: EvalPlan = EvalPlan.SMALL,
     baseline: bool = False,
+    limit: int | None = None,
 ) -> Path:
     """GPU: evaluate GRPO run `run_id`'s newest checkpoint (or, with `baseline`, the untrained
     adapter on the same base) through ART's server. An eval run folder plus a runlog run.
@@ -171,7 +179,7 @@ def gpu_eval_trained(
     Cost per resolved ticket uses ARL_GPU_USD_PER_HOUR with ARL_GPU_PRICE_SOURCE when both are
     set (on free Kaggle hours, a reference rate the owner picks); otherwise it stays unpriced.
     """
-    tasks = eval_tasks(plan)
+    tasks = eval_tasks(plan)[:limit]
     eval_id = new_run_id("eval-baseline" if baseline else "eval-trained")
     priced = settings.gpu_usd_per_hour > 0 and bool(settings.gpu_price_source)
     cost = (

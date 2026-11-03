@@ -31,7 +31,7 @@ def sft_config(profile: GPUProfile, **overrides: Any) -> SFTRunConfig:
 def grpo_config(profile: GPUProfile, reward: RewardKind, **overrides: Any) -> ArtGRPOConfig:
     defaults: dict[str, Any] = {}
     if profile is GPUProfile.KAGGLE_T4:
-        defaults = {"load_in_4bit": True, "max_seq_length": 4096}
+        defaults = {"load_in_4bit": True, "max_seq_length": 4096, "precision": "fp16"}
         if reward is RewardKind.VERIFIABLE:  # no judge: the second T4 serves rollouts
             defaults |= {"gpu_mode": "dedicated", "gpu_memory_utilization": 0.85}
         else:  # the judge takes the second T4

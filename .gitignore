@@ -18,3 +18,4 @@ gpu/.venv-*/
 .coverage.*
 htmlcov/
 runs/
+gpu/results-kaggle/

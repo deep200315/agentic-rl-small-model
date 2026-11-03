@@ -256,14 +256,23 @@ The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deploym
 ARL_FRONTIER_DEPLOYMENT=<deployment> ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier
 ```
 
-## GPU stage (vast.ai; not run yet)
+## GPU stages (not run yet)
 
-One rented H100 SXM 80GB (A100 80GB as the fallback) runs everything. The base model
-(Qwen3-4B-Instruct-2507) and the judge (Qwen3-8B) are downloaded there once. Whether the judge
-fits next to GRPO on one card is worked out on paper and measured by the smoke stage; the fallback
-(FP8 judge weights, then a second instance) is in [gpu/README.md](gpu/README.md#gpu-memory-judge-and-grpo-on-one-80-gb-card).
-The documented alternative base model is NVIDIA's Nemotron 3 Nano 4B; whether ART can train it is
-unconfirmed until its smoke run.
+The primary plan is **Kaggle's free 2× T4** ([gpu/kaggle/README.md](gpu/kaggle/README.md)).
+
+- **Precision and model:** fp16 (a T4 has no bf16), with Unsloth 4-bit LoRA on Qwen3-4B.
+- **Week 1 (8 h):** SFT and GRPO with the verifiable reward. The rollout server runs on the second
+  T4.
+- **Week 2 (~12 h):** the judge and mix runs, with Qwen3-8B-AWQ as judge on the second T4.
+- **Sessions:** every long step saves a checkpoint at least every 30 min and stops itself before
+  10.5 h. Running the same command in the next session resumes it.
+- **Logs:** each session writes runlog records of every rollout, judge call, episode and step.
+
+`bash gpu/kaggle/stage.sh smoke` is the 15-minute check before any long run. Kaggle trains a
+4-bit LoRA, so a résumé number from it must say so.
+
+The fallback is one rented H100 SXM or A100 80GB on vast.ai (`--profile a100`: bf16, 16-bit
+LoRA, judge on the same card):
 
 | Command (on the instance) | What it does |
 | --- | --- |
@@ -271,9 +280,9 @@ unconfirmed until its smoke run.
 | `bash gpu/stage.sh smoke` | 5 SFT steps and 2 tiny GRPO steps, to check the install |
 | `bash gpu/stage.sh all` | SFT, then GRPO with each reward, then evaluation of base, SFT-only and the three trained models |
 
-`gpu/vastai.toml` defines both stages for the shared `vastgpu` tool. Results come back with
-`vastai copy` and load with `uv run arl import gpu/results/runs/*`. Pinned image, instance filter,
-call counts and trainer details are in [gpu/README.md](gpu/README.md).
+`gpu/vastai.toml` defines the vast.ai stages for the shared `vastgpu` tool. The Kaggle stages
+follow once its Kaggle backend exists. Results load with
+`uv run arl import <results>/runs/*`. Details are in [gpu/README.md](gpu/README.md).
 
 ## Kaavali dependency
 

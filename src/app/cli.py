@@ -240,6 +240,7 @@ def eval_trained_cmd(
     baseline: Annotated[bool, typer.Option(help="The untrained adapter: SFT only")] = False,
     trials: Annotated[int, typer.Option(min=1)] = 4,
     plan: Annotated[EvalPlan, typer.Option(help="small: 30 tasks; full: 120")] = EvalPlan.SMALL,
+    limit: Annotated[int | None, typer.Option(min=1, help="Only the plan's first N tasks")] = None,
 ) -> None:
     """GPU: evaluate a GRPO run's newest checkpoint through ART's own server."""
     settings = _settings()
@@ -252,6 +253,7 @@ def eval_trained_cmd(
             trials=trials,
             plan=plan,
             baseline=baseline,
+            limit=limit,
         )
     except (BudgetExceededError, ProviderStoppedError) as exc:
         _budget_stop(settings, exc)

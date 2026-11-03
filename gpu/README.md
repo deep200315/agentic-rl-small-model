@@ -1,4 +1,7 @@
-# GPU stages (vast.ai)
+# GPU stages (vast.ai, the fallback)
+
+The primary plan is Kaggle's free 2× T4 (`gpu/kaggle/README.md`). This A100/H100 path on vast.ai
+is the fallback (`--profile a100`).
 
 Not run yet. Everything here is ready to launch; no GPU number exists until it runs.
 

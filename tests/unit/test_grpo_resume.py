@@ -11,7 +11,14 @@ from app.core.env.split import Split, split_tasks
 from app.core.eval.client import ConfigError
 from app.core.pipeline import check_resume
 from app.core.run_files import write_run
-from app.core.train.art_grpo import ArtGRPOConfig, internal_config, resume_state, step_batch
+from app.core.train.art_grpo import (
+    ArtGRPOConfig,
+    internal_config,
+    prune_checkpoints,
+    resume_state,
+    step_batch,
+)
+from app.core.train.profiles import GPUProfile, grpo_config
 from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, HackingSummary, HackKind, RunKind, RunSummary
 
@@ -69,6 +76,7 @@ def test_a_run_folder_cannot_be_resumed_with_another_config(tmp_path: Path) -> N
     folder = tmp_path / "runs" / "grpo-verifiable"
     stopped_run(folder, steps=2, config=config)
     check_resume(folder, config)  # same config: fine
+    check_resume(folder, config.model_copy(update={"steps": 60}))  # training further: fine
     with pytest.raises(ConfigError, match="learning_rate"):
         check_resume(folder, config.model_copy(update={"learning_rate": 1e-5}))
     check_resume(settings.data_dir / "runs" / "absent", config)
@@ -78,10 +86,23 @@ def test_internal_config_carries_4bit_length_memory_and_the_gpu_split() -> None:
     shared = internal_config(ArtGRPOConfig(reward=RewardKind.MIX))
     assert shared == {
         "init_args": {"load_in_4bit": False, "max_seq_length": 8192},
-        "engine_args": {"gpu_memory_utilization": 0.5},
+        "engine_args": {"gpu_memory_utilization": 0.5, "max_model_len": 8192},
     }
-    dedicated = internal_config(
-        ArtGRPOConfig(reward=RewardKind.VERIFIABLE, load_in_4bit=True, gpu_mode="dedicated")
+    t4 = internal_config(grpo_config(GPUProfile.KAGGLE_T4, RewardKind.VERIFIABLE))
+    assert t4["init_args"] == {"load_in_4bit": True, "max_seq_length": 4096}
+    assert t4["engine_args"]["dtype"] == "half"  # T4: no bf16
+    assert t4["trainer_args"] == {"fp16": True, "bf16": False}
+    assert (t4["trainer_gpu_ids"], t4["inference_gpu_ids"]) == ([0], [1])
+    assert "trainer_gpu_ids" not in internal_config(
+        grpo_config(GPUProfile.KAGGLE_T4, RewardKind.JUDGE)
     )
-    assert dedicated["init_args"]["load_in_4bit"] is True
-    assert (dedicated["trainer_gpu_ids"], dedicated["inference_gpu_ids"]) == ([0], [1])
+
+
+def test_old_checkpoints_are_pruned_to_the_newest_few(tmp_path: Path) -> None:
+    root = tmp_path / "art" / "arl-bank" / "models" / "bank-verifiable" / "checkpoints"
+    for step in range(6):
+        (root / f"{step:04d}").mkdir(parents=True)
+    deleted = prune_checkpoints(tmp_path / "art", keep=3)
+    assert [p.name for p in deleted] == ["0000", "0001", "0002"]
+    assert sorted(p.name for p in root.iterdir()) == ["0003", "0004", "0005"]
+    assert prune_checkpoints(tmp_path / "art", keep=3) == []

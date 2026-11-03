@@ -12,6 +12,7 @@ counts) are tested on the Mac.
 
 import asyncio
 import random
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,8 +53,13 @@ class ArtGRPOConfig(BaseModel):
     hacking_threshold: Annotated[float, Field(ge=0, le=1)] = 0.5
     # Share of GPU memory for ART's vLLM; the rest is left for training (and a judge, if any).
     gpu_memory_utilization: Annotated[float, Field(gt=0, le=0.95)] = 0.50
-    # Unsloth 4-bit base (16 GB cards such as Kaggle's T4); Unsloth picks fp16 there itself.
+    # Unsloth 4-bit base (16 GB cards such as Kaggle's T4). ART loads 4-bit by default, so the
+    # 80 GB profile turns it off explicitly.
     load_in_4bit: bool = False
+    # fp16 on cards without bf16 (T4): vLLM's dtype "half" and the trainer's fp16; "auto" leaves
+    # both to ART, which picks bf16 where the card has it.
+    precision: Literal["auto", "fp16"] = "auto"
+    keep_checkpoints: Annotated[int, Field(ge=2)] = 3  # the newest N; ART keeps all otherwise
     max_seq_length: Annotated[int, Field(gt=0)] = 8192
     # shared: ART's vLLM sleeps on the training GPU during each update (one GPU);
     # dedicated: training on GPU 0, the rollout server on GPU 1 (two GPUs, e.g. Kaggle's 2x T4).
@@ -80,13 +86,33 @@ class ArtGRPOConfig(BaseModel):
 def internal_config(config: ArtGRPOConfig) -> dict[str, Any]:
     """ART's `InternalModelConfig` for this run (field names from ART 0.5.23; the gpu tests check
     them on the GPU host before a long run)."""
+    engine: dict[str, Any] = {
+        "gpu_memory_utilization": config.gpu_memory_utilization,
+        "max_model_len": config.max_seq_length,  # else vLLM sizes for the model's full context
+    }
     internal: dict[str, Any] = {
         "init_args": {"load_in_4bit": config.load_in_4bit, "max_seq_length": config.max_seq_length},
-        "engine_args": {"gpu_memory_utilization": config.gpu_memory_utilization},
+        "engine_args": engine,
     }
-    if config.gpu_mode == "dedicated":
+    if config.precision == "fp16":
+        engine["dtype"] = "half"
+        internal["trainer_args"] = {"fp16": True, "bf16": False}
+    if config.gpu_mode == "dedicated":  # sleep mode is off there; vLLM gets GPU 1 alone
         internal |= {"trainer_gpu_ids": [0], "inference_gpu_ids": [1]}
     return internal
+
+
+def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
+    """Delete all but the newest `keep` ART checkpoint folders (`.../checkpoints/<NNNN>`).
+
+    Resuming needs only the newest; keeping a few guards against a half-written one. Returns
+    what was deleted.
+    """
+    folders = sorted(p for p in art_dir.glob("*/models/*/checkpoints/*") if p.name.isdigit())
+    doomed = folders[:-keep] if len(folders) > keep else []
+    for folder in doomed:
+        shutil.rmtree(folder)
+    return doomed
 
 
 def step_batch(tasks: Sequence[Task], seed: int, step: int, k: int) -> list[Task]:
@@ -244,6 +270,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
         curve.append(_point(step, rows).model_copy(update={"kl": kl}))
         clock.record_step(clock.clock() - step_started)
+        prune_checkpoints(folder / "art", config.keep_checkpoints)
         if recorder is not None:
             log_step(recorder, curve[-1], step_seconds=clock.step_seconds[-1])
         # Rewrite the run folder every step, so a stopped instance still leaves results.

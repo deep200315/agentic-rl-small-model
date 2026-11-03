@@ -31,3 +31,16 @@ def test_trl_sft_config_takes_the_arguments_the_sft_stage_passes() -> None:
     parameters = inspect.signature(trl.SFTConfig).parameters
     for name in ("completion_only_loss", "max_length", "max_steps", "report_to"):
         assert name in parameters, name
+
+
+def test_art_internal_config_has_the_keys_the_trainer_sets() -> None:
+    art = pytest.importorskip("art")
+    keys = set(art.dev.InternalModelConfig.__annotations__)
+    for key in ("init_args", "engine_args", "trainer_args", "trainer_gpu_ids", "inference_gpu_ids"):
+        assert key in keys, key
+
+
+def test_unsloth_imports_and_the_card_reports_its_bf16_support() -> None:
+    pytest.importorskip("unsloth")
+    # On a T4 this is False and every stage runs fp16; on an A100 it is True.
+    assert isinstance(torch.cuda.is_bf16_supported(), bool)
