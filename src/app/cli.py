@@ -40,7 +40,7 @@ from app.core.runlog_io import provider_error
 from app.core.secret_scan import known_values, scan, tracked_files
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
-from app.core.train.sft import merge_adapter
+from app.core.train.sft import SFTStopped, merge_adapter
 from app.db.session import create_db_engine, init_db, session_factory
 from app.schemas.reward import RewardKind
 from app.schemas.run import EvalRole
@@ -204,7 +204,10 @@ def train_sft_cmd(
         max_steps=max_steps,
         merged_dir=merged_dir,
     )
-    merged = gpu_sft(settings, config)
+    try:
+        merged = gpu_sft(settings, config)
+    except SFTStopped as exc:
+        _fail(f"SFT stopped: {exc}")
     if merged is None:
         typer.echo("stopped before the session limit; run the same command again to resume")
     else:

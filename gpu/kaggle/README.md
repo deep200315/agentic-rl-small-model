@@ -166,6 +166,19 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   - **Likely cause:** activations kept for every layer, about 11 GB. With Unsloth's gradient
     checkpointing working, that batch needs about 1 GB.
   - **Not run:** GRPO and the eval, so there are no step times yet.
+  - **Cause, from the source of the locked versions:** checkpointing was switched off by the
+    trainer, not by Unsloth.
+    - Unsloth's SFTTrainer writes `args.gradient_checkpointing` onto every layer
+      (`unsloth/models/rl.py:431` and `:321-325`, through `for_training` at `llama.py:3512`).
+    - That argument defaults to False (`transformers/training_args.py:896`), and TRL 0.20's
+      SFTConfig keeps that default.
+  - **Fixed in code, not yet run on a GPU:**
+    - the trainer gets `gradient_checkpointing=True`;
+    - one conversation per micro-batch, 16 accumulated;
+    - a 3,072-token cap. The longest of the 280 training conversations is 2,644 tokens, and SFT
+      stops before loading the model if any would be truncated;
+    - SFT stops before step 1 if no layer has checkpointing on;
+    - after step 1 it logs the peak memory, and stops cleanly above 13 GiB.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

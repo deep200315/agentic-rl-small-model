@@ -11,7 +11,7 @@ datasets and unsloth come from the GPU setup, never from this project's lock fil
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -65,10 +65,29 @@ class SFTRunConfig(BaseModel):
     learning_rate: Annotated[float, Field(gt=0)] = 1e-4
     lora_r: Annotated[int, Field(gt=0)] = 16
     lora_alpha: Annotated[int, Field(gt=0)] = 32
-    max_length: Annotated[int, Field(gt=0)] = 4096
+    max_length: Annotated[int, Field(gt=0)] = 4096  # no conversation may be longer: never truncated
     batch_size: Annotated[int, Field(gt=0)] = 4
     grad_accum: Annotated[int, Field(gt=0)] = 4
+    # Recompute activations in the backward pass instead of keeping every layer's. It must be
+    # on in the trainer's own arguments: see `trainer_kwargs`.
+    gradient_checkpointing: bool = True
+    # Stop cleanly after the first step if the GPU's peak reserved memory is above this (GiB).
+    memory_limit_gib: Annotated[float, Field(gt=0)] | None = None
     seed: int = 0
+
+
+class SFTStopped(RuntimeError):
+    """SFT stopped on purpose before or after its first step; the message says why."""
+
+
+class LengthReport(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    conversations: int
+    longest: int  # tokens
+    longest_task: str
+    max_length: int
+    truncated: list[str]  # task ids longer than max_length
 
 
 def prompt_completion_pairs(record: SFTRecord, render: Render) -> list[dict[str, str]]:
@@ -116,6 +135,80 @@ def conversation_texts(records: list[SFTRecord], render: Render) -> list[dict[st
             )
         rows.append({"text": text})
     return rows
+
+
+def length_report(lengths: dict[str, int], max_length: int) -> LengthReport:
+    """Token lengths of the rendered conversations (task id -> tokens) against the cap."""
+    longest_task = max(lengths, key=lengths.__getitem__)
+    return LengthReport(
+        conversations=len(lengths),
+        longest=lengths[longest_task],
+        longest_task=longest_task,
+        max_length=max_length,
+        truncated=sorted(task for task, n in lengths.items() if n > max_length),
+    )
+
+
+def unsloth_load_kwargs(config: SFTRunConfig) -> dict[str, Any]:
+    """`FastLanguageModel.from_pretrained` arguments (the dtype is added on the GPU)."""
+    return {"max_seq_length": config.max_length, "load_in_4bit": config.load_in_4bit}
+
+
+def peft_kwargs(config: SFTRunConfig) -> dict[str, Any]:
+    """`FastLanguageModel.get_peft_model` arguments."""
+    return {
+        "r": config.lora_r,
+        "lora_alpha": config.lora_alpha,
+        "target_modules": LORA_TARGETS,
+        "use_gradient_checkpointing": "unsloth" if config.gradient_checkpointing else False,
+        "random_state": config.seed,
+    }
+
+
+def trainer_kwargs(
+    config: SFTRunConfig, precision: Literal["bf16", "fp16"], output_dir: Path
+) -> dict[str, Any]:
+    """`trl.SFTConfig` arguments.
+
+    `gradient_checkpointing` must be set here, not only in `get_peft_model`: Unsloth's SFTTrainer
+    calls `model.for_training(use_gradient_checkpointing=args.gradient_checkpointing)` when it
+    is built and again when `train()` starts, and that writes the flag onto every layer. The
+    default is False (TrainingArguments; TRL's SFTConfig keeps it), which switched it off in the
+    second Kaggle smoke: every layer's activations stayed in memory and the first step ran out.
+    """
+    data: dict[str, Any] = (
+        {"dataset_text_field": "text"} if config.load_in_4bit else {"completion_only_loss": True}
+    )
+    return {
+        "output_dir": str(output_dir),
+        "num_train_epochs": config.epochs,
+        "max_steps": config.max_steps,
+        "per_device_train_batch_size": config.batch_size,
+        "gradient_accumulation_steps": config.grad_accum,
+        "gradient_checkpointing": config.gradient_checkpointing,
+        "learning_rate": config.learning_rate,
+        "max_length": config.max_length,
+        "bf16": precision == "bf16",
+        "fp16": precision == "fp16",
+        "logging_steps": 1 if 0 < config.max_steps <= 10 else 5,
+        # Saves come from SessionCallback (on time) and the end of training.
+        "save_strategy": "steps",
+        "save_steps": 10**9,
+        "save_total_limit": 2,
+        "report_to": [],
+        "seed": config.seed,
+        **data,
+    }
+
+
+def checkpointing_state(modules: Iterable[Any]) -> tuple[int, int]:
+    """(modules with gradient checkpointing on, modules that have the flag)."""
+    flags = [m.gradient_checkpointing for m in modules if hasattr(m, "gradient_checkpointing")]
+    return sum(bool(f) for f in flags), len(flags)
+
+
+def over_memory_limit(peak_gib: float, limit_gib: float | None) -> bool:
+    return limit_gib is not None and peak_gib > limit_gib
 
 
 def load_records(path: Path) -> list[SFTRecord]:
@@ -207,34 +300,48 @@ def train_sft(  # pragma: no cover - needs a GPU
 
         return render
 
-    # The data first, with the tokenizer alone: a format problem fails in seconds, before the
-    # weights load.
+    def report(
+        event: str, level: Literal["info", "warning", "error"] = "info", **fields: Any
+    ) -> None:
+        print(json.dumps({"event": event, **fields}), flush=True)
+        if recorder is not None:
+            recorder.run.log(level, event, **fields)
+
+    # The data first, with the tokenizer alone: a format problem or a conversation longer than
+    # the cap fails in seconds, before the weights load.
     tokenizer = AutoTokenizer.from_pretrained(config.base_model)
     render = renderer(tokenizer)
+    texts = {
+        r.task_id: render([m.model_dump(mode="json", exclude_none=True) for m in r.messages], False)
+        for r in records
+    }
+    lengths = length_report(
+        {
+            task: len(tokenizer(t, add_special_tokens=False)["input_ids"])
+            for task, t in texts.items()
+        },
+        config.max_length,
+    )
+    report(
+        "sft_lengths", **lengths.model_dump(exclude={"truncated"}), truncated=len(lengths.truncated)
+    )
+    if lengths.truncated:
+        raise SFTStopped(
+            f"{len(lengths.truncated)} conversations are longer than max_length "
+            f"{config.max_length} and would lose their last turns: {lengths.truncated[:5]}"
+        )
     if config.load_in_4bit:
         rows = conversation_texts(records, render)
-        data_args: dict[str, Any] = {"dataset_text_field": "text"}
     else:
         rows = [p for r in records for p in prompt_completion_pairs(r, render)]
-        data_args = {"completion_only_loss": True}
     peft_config: Any = None
     if config.load_in_4bit:
         from unsloth import FastLanguageModel
 
         model, tokenizer = FastLanguageModel.from_pretrained(
-            config.base_model,
-            max_seq_length=config.max_length,
-            dtype=dtype,
-            load_in_4bit=True,
+            config.base_model, dtype=dtype, **unsloth_load_kwargs(config)
         )
-        model = FastLanguageModel.get_peft_model(
-            model,
-            r=config.lora_r,
-            lora_alpha=config.lora_alpha,
-            target_modules=LORA_TARGETS,
-            use_gradient_checkpointing="unsloth",
-            random_state=config.seed,
-        )
+        model = FastLanguageModel.get_peft_model(model, **peft_kwargs(config))
     else:
         model = AutoModelForCausalLM.from_pretrained(config.base_model, torch_dtype=dtype)
         peft_config = LoraConfig(
@@ -245,16 +352,51 @@ def train_sft(  # pragma: no cover - needs a GPU
         )
 
     stopped = False
+    memory_stop: float | None = None  # the peak (GiB) that stopped training after step 1
 
     class SessionCallback(TrainerCallback):  # type: ignore[misc]
-        """Checkpoint on time and stop before the session limit."""
+        """Check checkpointing before step 1 and memory after it; checkpoint on time; stop
+        before the session limit."""
 
         def __init__(self) -> None:
             self.last = clock.clock()
 
+        def on_train_begin(self, args: Any, state: Any, control: Any, **kwargs: Any) -> Any:
+            model = kwargs.get("model")
+            on, flagged = checkpointing_state(model.modules()) if model is not None else (0, 0)
+            report(
+                "sft_checkpointing",
+                requested=config.gradient_checkpointing,
+                trainer_flag=bool(args.gradient_checkpointing),
+                modules_on=on,
+                modules_with_flag=flagged,
+            )
+            if config.gradient_checkpointing and on == 0:
+                raise SFTStopped(
+                    "gradient checkpointing was requested but no layer has it on: step 1 would "
+                    "keep every layer's activations (the second Kaggle smoke ran out of memory)"
+                )
+            torch.cuda.reset_peak_memory_stats()
+            return control
+
         def on_step_end(self, args: Any, state: Any, control: Any, **kwargs: Any) -> Any:
-            nonlocal stopped
+            nonlocal stopped, memory_stop
             now = clock.clock()
+            if state.global_step == 1:
+                peak = torch.cuda.max_memory_reserved() / 2**30
+                report(
+                    "sft_step1_memory",
+                    peak_reserved_gib=round(peak, 2),
+                    peak_allocated_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2),
+                    limit_gib=config.memory_limit_gib,
+                    longest_tokens=lengths.longest,
+                    micro_batches=args.gradient_accumulation_steps,
+                    step_seconds=round(now - self.last, 1),
+                )
+                if over_memory_limit(peak, config.memory_limit_gib):
+                    memory_stop = peak
+                    control.should_training_stop = True
+                    return control
             save, stop = step_control(clock, now - self.last)
             self.last = now
             control.should_save = control.should_save or save
@@ -270,25 +412,7 @@ def train_sft(  # pragma: no cover - needs a GPU
     output_dir = config.out / "trainer"
     trainer = trl.SFTTrainer(
         model=model,
-        args=trl.SFTConfig(
-            output_dir=str(output_dir),
-            num_train_epochs=config.epochs,
-            max_steps=config.max_steps,
-            per_device_train_batch_size=config.batch_size,
-            gradient_accumulation_steps=config.grad_accum,
-            learning_rate=config.learning_rate,
-            max_length=config.max_length,
-            bf16=precision == "bf16",
-            fp16=precision == "fp16",
-            logging_steps=5,
-            # Saves come from SessionCallback (on time) and the end of training.
-            save_strategy="steps",
-            save_steps=10**9,
-            save_total_limit=2,
-            report_to=[],
-            seed=config.seed,
-            **data_args,
-        ),
+        args=trl.SFTConfig(**trainer_kwargs(config, precision, output_dir)),
         train_dataset=Dataset.from_list(rows),
         peft_config=peft_config,
         processing_class=tokenizer,
@@ -302,6 +426,12 @@ def train_sft(  # pragma: no cover - needs a GPU
         )
     resume = get_last_checkpoint(str(output_dir)) if output_dir.is_dir() else None
     result = trainer.train(resume_from_checkpoint=resume)
+    if memory_stop is not None:
+        report("sft_memory_limit", "error", peak_reserved_gib=round(memory_stop, 2))
+        raise SFTStopped(
+            f"step 1 peaked at {memory_stop:.2f} GiB reserved, above the "
+            f"{config.memory_limit_gib} GiB limit: stopped before the T4 runs out"
+        )
     if recorder is not None:
         for entry in trainer.state.log_history:
             numbers: dict[str, Any] = {
@@ -339,6 +469,7 @@ def train_sft(  # pragma: no cover - needs a GPU
                 "precision_used": precision,
                 "records": len(records),
                 "samples": len(rows),  # conversations (4-bit) or prompt/completion pairs
+                "longest_tokens": lengths.longest,
                 "train_loss": float(result.training_loss),
                 "merged": str(merged),
                 "resumed_from": Path(resume).name if resume else None,

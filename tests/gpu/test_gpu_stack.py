@@ -81,23 +81,23 @@ def test_unsloth_masks_the_loss_to_responses_with_the_arguments_the_sft_stage_pa
     assert {"trainer", "instruction_part", "response_part"} <= set(parameters)
 
 
-def _records() -> list[SFTRecord]:
+def _records(limit: int | None = 8) -> list[SFTRecord]:
     from app.core.env.split import Split, split_tasks
     from app.core.sft.data import scripted_records
     from app.core.train.sft import load_records
 
     data = os.environ.get("ARL_TEST_SFT_DATA")
-    records = load_records(Path(data)) if data else scripted_records(split_tasks(Split.TRAIN), 1)
-    return records[:8]
+    records = load_records(Path(data)) if data else scripted_records(split_tasks(Split.TRAIN), 2)
+    return records[:limit]
 
 
-def _tokenizer_and_texts() -> tuple[Any, list[SFTRecord], list[str]]:
+def _tokenizer_and_texts(limit: int | None = 8) -> tuple[Any, list[SFTRecord], list[str]]:
     from transformers import AutoTokenizer
 
     from app.core.train.sft import conversation_texts
 
     tokenizer = AutoTokenizer.from_pretrained(Path(os.environ["ARL_TEST_BASE_MODEL"]))
-    records = _records()
+    records = _records(limit)
     tools = [t.model_dump(mode="json") for t in records[0].tools]
 
     def render(messages: list[dict[str, Any]], add_generation_prompt: bool) -> str:
@@ -128,6 +128,21 @@ def test_the_base_models_chat_template_gives_one_trained_span_per_assistant_turn
             for call in message.tool_calls or []:
                 assert call.function.name in span
         assert not any("<tool_response>" in span for span in spans)
+
+
+@needs_base_model
+def test_every_sft_conversation_fits_the_kaggle_cap_untruncated() -> None:
+    from app.core.train.profiles import GPUProfile, sft_config
+    from app.core.train.sft import length_report
+
+    tokenizer, records, texts = _tokenizer_and_texts(limit=None)
+    lengths = {
+        r.task_id: len(tokenizer(t, add_special_tokens=False)["input_ids"])
+        for r, t in zip(records, texts, strict=True)
+    }
+    report = length_report(lengths, sft_config(GPUProfile.KAGGLE_T4).max_length)
+    print(f"SFT conversations: {report.conversations}, longest {report.longest} tokens")
+    assert report.truncated == []
 
 
 @needs_base_model

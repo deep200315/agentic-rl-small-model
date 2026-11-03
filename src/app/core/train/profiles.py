@@ -3,7 +3,10 @@
 - `a100`: one A100/H100 80 GB on vast.ai. bf16, a LoRA on the 16-bit model, ART's rollout
   server sharing the GPU with training and with the judge.
 - `kaggle-t4`: Kaggle's free 2x T4 16 GB (sm_75: fp16 only). An Unsloth 4-bit base with a LoRA
-  in fp16, 4,096-token context. The verifiable run puts the rollout server on the second T4
+  in fp16. SFT: one conversation per micro-batch, 16 accumulated (the same 16 per step), capped
+  at 3,072 tokens (the longest of the 280 training conversations is 2,644 with Qwen3's
+  tokenizer), stopped after step 1 above 13 GiB. GRPO: 4,096-token context. The verifiable run
+  puts the rollout server on the second T4
   (dedicated); the judge and mix runs keep training and rollouts on the first T4 (shared) and
   serve the judge on the second.
 """
@@ -24,7 +27,14 @@ class GPUProfile(StrEnum):
 def sft_config(profile: GPUProfile, **overrides: Any) -> SFTRunConfig:
     defaults: dict[str, Any] = {}
     if profile is GPUProfile.KAGGLE_T4:
-        defaults = {"load_in_4bit": True, "precision": "fp16", "batch_size": 2, "grad_accum": 8}
+        defaults = {
+            "load_in_4bit": True,
+            "precision": "fp16",
+            "batch_size": 1,
+            "grad_accum": 16,
+            "max_length": 3072,
+            "memory_limit_gib": 13.0,
+        }
     return SFTRunConfig(**(defaults | overrides))
 
 

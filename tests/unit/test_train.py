@@ -18,13 +18,19 @@ from app.core.train.sft import (
     QWEN_INSTRUCTION_PART,
     QWEN_RESPONSE_PART,
     SFTRunConfig,
+    checkpointing_state,
     conversation_texts,
+    length_report,
     merged_path,
+    over_memory_limit,
+    peft_kwargs,
     point_adapter_at_base,
     prompt_completion_pairs,
     resolve_precision,
     response_spans,
     step_control,
+    trainer_kwargs,
+    unsloth_load_kwargs,
 )
 from app.schemas.reward import RewardKind
 
@@ -207,6 +213,57 @@ def test_kaggle_profile_is_fp16_4bit_and_splits_the_two_t4s_by_reward() -> None:
     assert (verifiable.gpu_mode, verifiable.load_in_4bit) == ("dedicated", True)
     judge = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.JUDGE, steps=3)
     assert (judge.gpu_mode, judge.max_seq_length, judge.steps) == ("shared", 4096, 3)
+
+
+def test_kaggle_sft_trains_one_checkpointed_conversation_at_a_time_under_the_cap() -> None:
+    """The settings the second smoke lacked: what the T4 SFT step is built with."""
+    config = sft_config(GPUProfile.KAGGLE_T4)
+    args = trainer_kwargs(config, "fp16", Path("out/trainer"))
+    assert args["gradient_checkpointing"] is True  # Unsloth's trainer copies it to every layer
+    assert (args["per_device_train_batch_size"], args["gradient_accumulation_steps"]) == (1, 16)
+    assert args["max_length"] == 3072 and (args["fp16"], args["bf16"]) == (True, False)
+    assert args["dataset_text_field"] == "text" and "completion_only_loss" not in args
+    assert peft_kwargs(config)["use_gradient_checkpointing"] == "unsloth"
+    assert unsloth_load_kwargs(config) == {"max_seq_length": 3072, "load_in_4bit": True}
+    assert config.memory_limit_gib == 13.0
+    # The cap covers every training conversation: 2,644 tokens at most with Qwen3's tokenizer
+    # (measured 2026-11-03); tests/gpu checks the real records on the GPU host.
+    assert config.max_length >= 2644
+
+
+def test_the_16_bit_path_keeps_completion_only_loss_and_checkpointing() -> None:
+    args = trainer_kwargs(sft_config(GPUProfile.A100), "bf16", Path("out/trainer"))
+    assert args["completion_only_loss"] is True and "dataset_text_field" not in args
+    assert args["gradient_checkpointing"] is True and args["bf16"] is True
+    off = trainer_kwargs(SFTRunConfig(gradient_checkpointing=False), "bf16", Path("o"))
+    assert off["gradient_checkpointing"] is False
+    assert (
+        peft_kwargs(SFTRunConfig(gradient_checkpointing=False))["use_gradient_checkpointing"]
+        is False
+    )
+
+
+def test_a_smoke_run_logs_every_step() -> None:
+    assert trainer_kwargs(SFTRunConfig(max_steps=3), "fp16", Path("o"))["logging_steps"] == 1
+    assert trainer_kwargs(SFTRunConfig(), "fp16", Path("o"))["logging_steps"] == 5
+
+
+def test_length_report_names_the_longest_and_every_truncated_conversation() -> None:
+    report = length_report({"a": 1894, "b": 2597, "c": 2221}, 3072)
+    assert (report.conversations, report.longest, report.longest_task) == (3, 2597, "b")
+    assert report.truncated == []
+    assert length_report({"a": 3073, "b": 3072, "c": 4000}, 3072).truncated == ["a", "c"]
+
+
+def test_checkpointing_state_counts_the_layers_that_have_it_on() -> None:
+    layers = [SimpleNamespace(gradient_checkpointing=on) for on in (True, True, False)]
+    assert checkpointing_state([*layers, SimpleNamespace(other=1)]) == (2, 3)
+    assert checkpointing_state([SimpleNamespace(gradient_checkpointing=False)] * 4) == (0, 4)
+
+
+def test_the_memory_guard_stops_only_above_its_limit() -> None:
+    assert over_memory_limit(13.01, 13.0) and not over_memory_limit(13.0, 13.0)
+    assert not over_memory_limit(14.5, None)
 
 
 def test_a100_profile_keeps_the_single_card_defaults() -> None:
