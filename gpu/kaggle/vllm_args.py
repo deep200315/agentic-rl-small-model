@@ -2,8 +2,11 @@
 
     python gpu/kaggle/vllm_args.py serve MODEL [FLAG ...]   the judge's `vllm serve` line
                                                              (stage.sh judge_args; judge venv)
-    python gpu/kaggle/vllm_args.py art MODEL                 ART's engine arguments for GRPO, for
-                                                             each reward (training venv)
+    python gpu/kaggle/vllm_args.py art-engine-args           ART's engine arguments for GRPO, per
+                                                             reward, as JSON (training venv, which
+                                                             has no vLLM: ART runs its own)
+    python gpu/kaggle/vllm_args.py engine MODEL JSON         those arguments through vLLM's
+                                                             engine (ART's vLLM runtime venv)
 
 Parsing and building the engine arguments catch a wrong flag, value or key. Building the model
 config also reads MODEL's config.json (dtype, context length, quantization); vLLM may need a GPU
@@ -11,6 +14,7 @@ platform for that, and then it is reported as not checked here instead of failin
 `stage.sh cpucheck`; GPU host only (vLLM is not in this project's lock file).
 """
 
+import json
 import sys
 from typing import Any
 
@@ -48,25 +52,40 @@ def serve(model: str, flags: list[str]) -> None:
     model_config(engine)
 
 
-def art(model: str) -> None:
-    from vllm.engine.arg_utils import AsyncEngineArgs
-
+def art_engine_args() -> None:
     from app.core.train.art_grpo import internal_config
     from app.core.train.profiles import GPUProfile, grpo_config
     from app.schemas.reward import RewardKind
 
-    for reward in RewardKind:
-        engine_args = internal_config(grpo_config(GPUProfile.KAGGLE_T4, reward))["engine_args"]
-        engine = AsyncEngineArgs(model=model, **engine_args)  # an unknown key is a TypeError
-        print(f"ART engine args, {reward.value}: {engine_args}")
-        model_config(engine)
+    print(
+        json.dumps(
+            {
+                reward.value: internal_config(grpo_config(GPUProfile.KAGGLE_T4, reward))[
+                    "engine_args"
+                ]
+                for reward in RewardKind
+            }
+        )
+    )
+
+
+def engine(model: str, by_reward: dict[str, dict[str, Any]]) -> None:
+    from vllm.engine.arg_utils import AsyncEngineArgs
+
+    for reward, engine_args in by_reward.items():
+        built = AsyncEngineArgs(model=model, **engine_args)  # an unknown key is a TypeError
+        print(f"ART engine args, {reward}: {engine_args}")
+        model_config(built)
 
 
 def main(argv: list[str]) -> None:
     if len(argv) >= 2 and argv[0] == "serve":
         serve(argv[1], argv[2:])
-    elif len(argv) == 2 and argv[0] == "art":
-        art(argv[1])
+    elif argv == ["art-engine-args"]:
+        art_engine_args()
+        return  # stdout is the JSON alone
+    elif len(argv) == 3 and argv[0] == "engine":
+        engine(argv[1], json.loads(argv[2]))
     else:
         sys.exit(__doc__)
     print("vllm arguments ok")

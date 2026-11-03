@@ -23,6 +23,11 @@ JUDGE_VLLM_SPEC="${JUDGE_VLLM_SPEC:-vllm==0.25.1}" # ART's own vLLM version, whi
 TORCH_INDEX="https://download.pytorch.org/whl/cu128"
 VENVS="${ARL_VENVS:-/tmp/arl-venvs}"
 UV="$HOME/.local/bin/uv"
+# ART 0.5.23 keeps vLLM out of the training venv: it builds its own pinned vLLM runtime with
+# `uv sync` on first use, choosing CUDA 12 or 13 from nvidia-smi. Kaggle's T4 driver reports
+# CUDA 13, so the profile is pinned to cuda13 here, in stage.sh and in the CPU check alike.
+export ART_VLLM_RUNTIME_CUDA_PROFILE="${ART_VLLM_RUNTIME_CUDA_PROFILE:-cuda13}"
+export ART_VLLM_RUNTIME_CACHE_DIR="${ART_VLLM_RUNTIME_CACHE_DIR:-/tmp/art-cache/vllm_runtime}"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() {
@@ -80,9 +85,25 @@ if [[ "${JUDGE:-0}" == 1 ]]; then
   "$VENVS/vllm/bin/python" -c 'import vllm' || die "the judge venv is empty: packages went elsewhere"
 fi
 
+say "ART's vLLM runtime ($ART_VLLM_RUNTIME_CUDA_PROFILE, $ART_VLLM_RUNTIME_CACHE_DIR)"
+# Built here so setup pays for it, not the first GRPO step; ART finds it again by its hash.
+runtime_python="$(PATH="$(dirname "$UV"):$PATH" "$VENVS/train/bin/python" -c '
+import sys, time
+from pathlib import Path
+from art.vllm_runtime import ensure_vllm_runtime
+t0 = time.time()
+binary = ensure_vllm_runtime(progress=lambda message: print(message, file=sys.stderr))
+print(f"ART vLLM runtime ready in {time.time() - t0:.0f} s", file=sys.stderr)
+print(Path(binary).parent / "python")')"
+echo "$runtime_python" >/tmp/arl-art-runtime-python
+"$runtime_python" -c 'import importlib.metadata as m, torch
+flags = torch._C._cuda_getArchFlags()
+print("ART runtime: vllm", m.version("vllm"), "torch", torch.__version__, "CUDA archs", flags)
+assert "sm_75" in flags, "this runtime has no T4 (sm_75) kernels"'
+
 say "Versions"
 "$VENVS/train/bin/python" -c 'import importlib.metadata as m, torch
-for d in ("openpipe-art", "unsloth", "trl", "peft", "transformers", "torch", "bitsandbytes", "vllm"):
+for d in ("openpipe-art", "unsloth", "trl", "peft", "transformers", "torch", "bitsandbytes"):
     print(d, m.version(d))
 print("bf16 supported:", torch.cuda.is_available() and torch.cuda.is_bf16_supported())'
 if [[ "${JUDGE:-0}" == 1 ]]; then

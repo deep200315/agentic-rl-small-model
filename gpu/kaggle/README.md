@@ -49,7 +49,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | vastgpu stage | What runs | Estimate | Notes |
 | --- | --- | --- | --- |
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
-| `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- the judge's `vllm serve` line and ART's engine arguments, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
+| `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- ART's own vLLM runtime: setup builds it (ART 0.5.23 keeps vLLM out of the training venv), and the check confirms its torch has T4 `sm_75` kernels;<br>- the judge's `vllm serve` line, and ART's engine arguments in that runtime, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
 | `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
 | `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
@@ -149,7 +149,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   - **Peak memory:** GPU 0 3,271 MiB of 15,360; GPU 1 3 MiB.
 - **Unconfirmed until the smoke stage runs:**
   - ART 0.5.23 on T4: issues #176 and #344 were on older versions.
-  - Its cu129 vLLM runtime with Kaggle's driver.
+  - ART's vLLM runtime on a T4. ART picks CUDA 12 or 13 from `nvidia-smi`; it is pinned to cuda13, the profile Kaggle's driver reports, and setup builds it before the smoke's clock starts. The CPU check confirms the build, not that it runs on a GPU.
   - 4-bit bitsandbytes on T4 with ART's pin.
   - Unsloth's merge of a 4-bit base (it merges into the downloaded 16-bit weights).
   - How fast `/kaggle/input` reads sequentially (the copy logs its MiB/s).

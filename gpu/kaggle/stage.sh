@@ -4,7 +4,8 @@
 #
 #   bash gpu/kaggle/stage.sh cpucheck        a CPU session (no GPU quota): the weight copy and disk,
 #                                            the SFT text and its response-only masking with the
-#                                            real tokenizer, the judge's and ART's vLLM arguments
+#                                            real tokenizer, ART's vLLM runtime (built by setup),
+#                                            the judge's and ART's vLLM arguments
 #   bash gpu/kaggle/stage.sh smoke           GPU checks, 3 SFT steps and the merge, GRPO 1 step then
 #                                            resumed to 2, a 2-task eval; hard limit 25 min
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
@@ -64,6 +65,11 @@ export ARL_LEDGER_PATH="$RESULTS/llm_ledger.json"
 export ARL_JUDGE_BASE_URL="${ARL_JUDGE_BASE_URL:-http://127.0.0.1:8102/v1}"
 export ARL_JUDGE_MODEL="${ARL_JUDGE_MODEL:-judge}"
 export ACCELERATE_MIXED_PRECISION=fp16 # T4: no bf16
+# ART's vLLM runtime: the profile and cache setup.sh built it with, so ART finds it again (and
+# `uv` on the PATH, should it ever need to build it).
+export ART_VLLM_RUNTIME_CUDA_PROFILE="${ART_VLLM_RUNTIME_CUDA_PROFILE:-cuda13}"
+export ART_VLLM_RUNTIME_CACHE_DIR="${ART_VLLM_RUNTIME_CACHE_DIR:-/tmp/art-cache/vllm_runtime}"
+export PATH="$HOME/.local/bin:$PATH"
 # Every job here is one process per GPU (no DDP), so no NCCL collective should run. If one hangs
 # anyway, PyTorch's NCCL watchdog aborts it after 2 min instead of its 8 min default (and the
 # 30 min collective timeout). `bounded` below caps every step regardless.
@@ -240,7 +246,7 @@ judge() {
 
 stage="${1:-}"
 [[ "$stage" =~ ^(cpucheck|smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
-  sed -n '2,30p' "$0"
+  sed -n '2,31p' "$0"
   exit 2
 }
 echo "base model: $BASE_MODEL; results: $RESULTS; resume from: ${RESUME_FROM:-nothing}"
@@ -265,9 +271,12 @@ case "$stage" in
       bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q -rA -p no:cacheprovider
     # vLLM's own parsers on the exact arguments: the judge's `vllm serve` line in the judge venv,
     # ART's engine arguments in the training venv.
+    # ART's engine arguments go to ART's own vLLM runtime (built by setup.sh), not the judge's.
     mapfile -t args < <(judge_args)
     bounded "$VENVS/vllm/bin/python" gpu/kaggle/vllm_args.py serve "${args[@]}"
-    bounded "$VENVS/train/bin/python" gpu/kaggle/vllm_args.py art "$BASE_MODEL"
+    engine_args="$("$VENVS/train/bin/python" gpu/kaggle/vllm_args.py art-engine-args)"
+    bounded "$(cat /tmp/arl-art-runtime-python)" gpu/kaggle/vllm_args.py engine "$BASE_MODEL" \
+      "$engine_args"
     echo "cpu check passed"
     ;;
   smoke)

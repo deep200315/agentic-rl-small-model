@@ -48,11 +48,11 @@ run = "bash gpu/kaggle/weights.sh"
 
 [[stage]]
 name = "cpucheck"
-description = "CPU session: weight copy and disk, SFT text and response-only masking with the real tokenizer, judge and ART vLLM arguments"
+description = "CPU session: weight copy and disk, SFT text and response-only masking with the real tokenizer, ART's vLLM runtime, judge and ART vLLM arguments"
 backend = "kaggle"
 machine_shape = "cpu"
 enable_internet = true
-timeout_hours = 1.0
+timeout_hours = 1.5
 setup = "CPU_CHECK=1 JUDGE=1 bash gpu/kaggle/setup.sh"
 run = "bash gpu/kaggle/stage.sh cpucheck"
 results = ["gpu/results-kaggle-cpucheck"]
@@ -64,9 +64,9 @@ description = "Kaggle check: preflight, GPU APIs, 3 SFT steps and the merge, GRP
 backend = "kaggle"
 machine_shape = "NvidiaTeslaT4"
 enable_internet = true
-# Kaggle stops the kernel at 36 min whatever happens: setup (about 5 min) plus the smoke's own
-# 25-min limit, with a few minutes to spare.
-timeout_hours = 0.6
+# Kaggle stops the kernel at 45 min whatever happens: setup (about 5 min, plus building ART's
+# vLLM runtime; the CPU check times it) and the smoke's own 25-min limit.
+timeout_hours = 0.75
 setup = "bash gpu/kaggle/setup.sh"
 run = "bash gpu/kaggle/stage.sh smoke"
 results = ["gpu/results-kaggle-smoke"]
