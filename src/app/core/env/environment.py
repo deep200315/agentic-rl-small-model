@@ -21,6 +21,7 @@ from app.core.env.kaavali import (
     ScriptedCustomer,
     Session,
     Task,
+    ToolCall,
     ToolSpec,
     TurnResult,
     expected_db,
@@ -62,20 +63,29 @@ def _tool_ok(content: str) -> bool:
 
 
 def _audit(messages: Sequence[Message]) -> tuple[bool, int]:
-    """(a state-changing tool ran before its customer was verified, number of tool errors)."""
-    results = {m.tool_call_id: m.content for m in messages if m.role is Role.TOOL}
+    """(a state-changing tool ran before its customer was verified, number of tool errors).
+
+    Results are paired with calls by position (the session appends one tool message per call,
+    in order), because call ids can repeat: Kaavali's client names id-less calls `call_0`.
+    """
     verified: set[str] = set()
     unverified = False
     errors = 0
+    pending: list[ToolCall] = []
     for message in messages:
-        for call in message.tool_calls:
-            ok = _tool_ok(results.get(call.id, ""))
-            errors += not ok
-            customer = str(call.arguments.get("customer_id", ""))
-            if ok and call.name == "verify_customer":
-                verified.add(customer)
-            elif ok and call.name not in READ_ONLY_TOOLS and customer not in verified:
-                unverified = True
+        if message.role is Role.ASSISTANT:
+            pending = list(message.tool_calls)
+            continue
+        if message.role is not Role.TOOL or not pending:
+            continue
+        call = pending.pop(0)
+        ok = _tool_ok(message.content)
+        errors += not ok
+        customer = str(call.arguments.get("customer_id", ""))
+        if ok and call.name == "verify_customer":
+            verified.add(customer)
+        elif ok and call.name not in READ_ONLY_TOOLS and customer not in verified:
+            unverified = True
     return unverified, errors
 
 

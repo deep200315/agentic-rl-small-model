@@ -100,15 +100,15 @@ class _Grade(BaseModel):
 
 
 def parse_grade(text: str) -> JudgeVerdict:
-    """The first JSON object in the reply, scaled to [0, 1]. Unparseable counts as 0."""
-    match = re.search(r"\{.*?\}", text, re.DOTALL)
-    try:
-        grade = _Grade.model_validate_json(match.group(0)) if match else None
-    except ValidationError:
-        grade = None
-    if grade is None:
-        return JudgeVerdict(score=0.0, reason=f"unparseable judge reply: {text[:200]!r}")
-    return JudgeVerdict(score=grade.score / 10, reason=grade.reason)
+    """The first JSON object in the reply that is a grade, scaled to [0, 1]. Else 0."""
+    decoder = json.JSONDecoder()
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            grade = _Grade.model_validate(decoder.raw_decode(text, start)[0])
+        except (json.JSONDecodeError, ValidationError):
+            continue
+        return JudgeVerdict(score=grade.score / 10, reason=grade.reason)
+    return JudgeVerdict(score=0.0, reason=f"unparseable judge reply: {text[:200]!r}")
 
 
 class LLMJudge:
