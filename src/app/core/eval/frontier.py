@@ -10,14 +10,13 @@ keys stay `SecretStr` and are never printed, logged or written. Three tools, fro
 """
 
 import json
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config import AzureDeployment, Settings
@@ -234,34 +233,6 @@ def call_plan(plan: EvalPlan, trials: int) -> CallPlan:
     )
 
 
-@contextmanager
-def raw_usage() -> Iterator[dict[str, Any]]:
-    """The provider's own `usage` object of the calls made inside the block.
-
-    Kaavali's Usage keeps only input and output totals; this keeps the split (reasoning tokens)
-    for the smoke report. It wraps `httpx.post`, which Kaavali's client calls, and records only
-    the reply's usage counts, never the request.
-    """
-    seen: dict[str, Any] = {}
-    post = httpx.post
-
-    def recording(*args: Any, **kwargs: Any) -> httpx.Response:
-        response = post(*args, **kwargs)
-        try:
-            usage = response.json().get("usage")
-        except (ValueError, AttributeError):
-            usage = None
-        if isinstance(usage, dict):
-            seen.update(usage)
-        return response
-
-    httpx.post = recording
-    try:
-        yield seen
-    finally:
-        httpx.post = post
-
-
 class SmokeResult(BaseModel):
     """One real call: did auth work, and did the model call verify_customer correctly?"""
 
@@ -277,8 +248,8 @@ class SmokeResult(BaseModel):
     completion_tokens: int
     latency_ms: float
     cost_usd: float
-    reasoning_tokens: int | None = None  # from the provider's usage details, when it sends them
-    provider_usage: dict[str, JsonValue] = Field(default_factory=dict)
+    cached_tokens: int  # input served from the provider's prompt cache
+    reasoning_tokens: int  # hidden reasoning, already inside completion_tokens
 
 
 def smoke_conversation() -> tuple[Task, list[Message]]:
@@ -301,9 +272,7 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
     """Exactly one real call through the budgeted client (needs ARL_HARD_LIMIT room for it)."""
     task, messages = smoke_conversation()
     agent = chat_agent(azure_endpoint(settings, deployment), settings)
-    with raw_usage() as usage:
-        reply = agent.respond(messages, tool_specs())
-    details = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
+    reply = agent.respond(messages, tool_specs())
     expected = task.expected_actions[0]
     calls = reply.message.tool_calls
     return SmokeResult(
@@ -319,8 +288,8 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
         completion_tokens=reply.usage.completion_tokens,
         latency_ms=reply.latency_ms,
         cost_usd=reply.usage.cost_usd,
-        reasoning_tokens=details.get("reasoning_tokens"),
-        provider_usage=usage,
+        cached_tokens=reply.usage.cached_tokens,
+        reasoning_tokens=reply.usage.reasoning_tokens,
     )
 
 

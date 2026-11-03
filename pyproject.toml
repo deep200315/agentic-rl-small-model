@@ -33,6 +33,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "types-PyYAML>=6.0",
+    "pytest-cov>=6.0",
 ]
 
 [build-system]
@@ -72,5 +73,12 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --strict-markers --import-mode=importlib"
+markers = [
+    "unit: one piece of this project, in process",
+    "integration: several layers together, or an external contract against recorded fixtures",
+    "e2e: the arl command line end to end",
+    "live: real model calls; opt-in with --live, never in make test",
+    "gpu: needs CUDA and the GPU stack from gpu/setup.sh",
+]
 filterwarnings = ["ignore:.*click.utils.get_.*_stream.*:DeprecationWarning"]

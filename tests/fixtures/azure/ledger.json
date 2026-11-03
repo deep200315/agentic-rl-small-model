@@ -1,0 +1,11 @@
+{
+  "note": "Project C's real-call ledger (.arl/llm_ledger.json), statuses and models only; timestamps dropped.",
+  "calls_used": 5,
+  "entries": [
+    {"seq": 1, "purpose": "agent", "model": "gpt-4o", "api": "chat", "status": 200},
+    {"seq": 2, "purpose": "agent", "model": "gpt-6.1-sol", "api": "chat", "status": 400},
+    {"seq": 3, "purpose": "agent", "model": "gpt-6.1-sol", "api": "chat", "status": 400},
+    {"seq": 4, "purpose": "agent", "model": "gpt-6.1-sol", "api": "chat", "status": 400},
+    {"seq": 5, "purpose": "agent", "model": "gpt-6.1-sol", "api": "responses", "status": 200}
+  ]
+}

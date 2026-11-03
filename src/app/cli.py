@@ -26,6 +26,7 @@ from app.core.pipeline import (
     runs_dir,
     toy_train,
 )
+from app.core.secret_scan import known_values, scan, tracked_files
 from app.core.train.art_grpo import ArtGRPOConfig, train_grpo
 from app.core.train.sft import SFTRunConfig, train_sft
 from app.db.session import create_db_engine, init_db, session_factory
@@ -267,9 +268,27 @@ def frontier_smoke(
         f"{deployment.value} ({result.model}): tool calls {result.tool_calls or 'none'}, "
         f"verify_customer correct: {result.verify_call_correct}, "
         f"tokens {result.prompt_tokens} in / {result.completion_tokens} out "
-        f"(reasoning {result.reasoning_tokens if result.reasoning_tokens is not None else '?'}), "
+        f"(cached {result.cached_tokens}, reasoning {result.reasoning_tokens}), "
         f"{result.latency_ms:.0f} ms. Saved {out}"
     )
+
+
+@app.command("secret-scan")
+def secret_scan_cmd(
+    extra: Annotated[list[Path] | None, typer.Argument(help="More folders to scan")] = None,
+) -> None:
+    """Scan tracked files, local run outputs and given folders for secrets. Prints no secret."""
+    settings = _settings()
+    files = tracked_files(Path.cwd())
+    for folder in [settings.data_dir, Path("runs"), *(extra or [])]:
+        if folder.is_dir():
+            files += [p for p in folder.rglob("*") if p.is_file()]
+    findings = scan(files, known_values(settings.azure_env_file))
+    for finding in findings:
+        typer.echo(f"{finding.path}: {finding.kind}", err=True)
+    if findings:
+        raise typer.Exit(1)
+    typer.echo(f"secret scan: {len(files)} files, nothing found")
 
 
 @app.command("import")

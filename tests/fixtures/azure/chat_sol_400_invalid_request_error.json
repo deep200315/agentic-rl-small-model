@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+    "type": "invalid_request_error",
+    "code": null
+  }
+}

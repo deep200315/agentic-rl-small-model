@@ -285,8 +285,40 @@ make install
 ```
 
 ```bash
-make test lint typecheck
+make check
 ```
+
+`make check` runs, in order:
+
+- a locked install;
+- the format check and lint (`ruff`, `shellcheck`);
+- type checks (`mypy --strict`, `tsc`);
+- the tests with an 80% coverage floor on `src/app/core`;
+- the secret scan.
+
+It passes from a fresh clone, as long as `04-kaavali` is cloned next to this folder. `make test`
+runs the tests alone and `make coverage` the tests with coverage.
+
+The tests live in one folder per marker (ENGINEERING.md §12); the marker comes from the folder.
+
+| marker | folder | what | tests |
+| --- | --- | --- | ---: |
+| unit | `tests/unit/` | one piece in process | 82 |
+| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, the secret canary | 22 |
+| e2e | `tests/e2e/` | the `arl` command line end to end | 20 |
+| live | `tests/live/` | real Azure calls; only with `--live`, never in `make test` | 2 |
+| gpu | `tests/gpu/` | the ART and TRL names the GPU stages use; skipped without CUDA | 3 |
+
+- **Network:** every non-live test refuses DNS lookups and connections to anything but this machine.
+- **Azure contracts** (`tests/integration/test_azure_contracts.py`) replay redacted fixtures of the
+  five real calls. They check the chat and Responses requests field for field, the recorded replies,
+  and both 400 errors. `tests/fixtures/azure/README.md` says which fields are verbatim and which
+  were rebuilt.
+- **Secrets:** `arl secret-scan` looks in tracked files and local run outputs. It checks for the
+  values in `.env.azure`, endpoint hosts included, and for common key shapes, and it reports file
+  names only. A canary test runs the same check against the real values in memory.
+- **Coverage:** 96.8% of `src/app/core` today. The two GPU-only training functions are excluded;
+  `tests/gpu/` checks their library calls on the GPU host.
 
 `make run` starts the API on :8008 and `make web` starts the dashboard dev server on :5108.
 Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).

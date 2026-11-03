@@ -1,0 +1,23 @@
+{
+  "id": "chatcmpl-REDACTED",
+  "object": "chat.completion",
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_REDACTED_1",
+            "type": "function",
+            "function": {"name": "verify_customer", "arguments": "{\"customer_id\": \"C010\", \"dob\": \"1961-05-07\", \"phone_last4\": \"4481\"}"}
+          }
+        ]
+      }
+    }
+  ],
+  "usage": {"prompt_tokens": 1314, "completion_tokens": 32, "total_tokens": 1346}
+}
