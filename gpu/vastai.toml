@@ -1,4 +1,5 @@
-# Stages for the shared `vastgpu` tool (00-vastgpu, 0.4.0). Only the owner starts a run.
+# Stages for the shared `vastgpu` tool (00-vastgpu): needs vastgpu >= 0.4.2 (the Kaggle launch fix).
+# Only the owner starts a run.
 #
 # Kaggle (primary, GPU_PLAN.md): free 2x T4, Kaggle username deepthanushk. In order:
 #   weights        CPU session, no GPU quota: the approved weights into this kernel's output.

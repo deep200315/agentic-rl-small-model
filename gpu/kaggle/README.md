@@ -3,7 +3,19 @@
 Kaggle's free 2× T4 16 GB (sm_75: fp16, no bf16), 12-hour sessions, 30 GPU-hours a week
 (`../../../GPU_PLAN.md`). The vast.ai A100 stages in `gpu/` stay as the fallback.
 
-**Not run yet.** Every hour below is an estimate, not a measurement. The smoke stage prints a
+**Not run yet.** Every hour below is an estimate, not a measurement.
+
+Facts from Project 3's Kaggle runs (2026-11-03):
+
+- **Hardware:** 2× Tesla T4 with 15 GB each, driver 580.178.04 (CUDA 13.0). That driver also runs
+  ART's cu129 vLLM.
+- **Software:** the image's Python is 3.13.16, and internet works.
+- **Disk:** `/kaggle/working` holds 20 GB; the root overlay has about 967 GB free, so venvs and the
+  merged model in `/tmp` fit.
+- **Pitfall:** Kaggle sets `UV_SYSTEM_PYTHON`, which sends `uv pip install` to the image's Python.
+  `setup.sh` unsets it, installs into its Python 3.12 venvs with an explicit `--python`, and
+  stops if a venv comes out empty.
+- **vastgpu:** use 0.4.2 or later (the Kaggle launch fix); 0.5.0 is the latest. The smoke stage prints a
 measured GRPO step time, and `arl grpo-plan --profile kaggle-t4 --step-seconds <s>` turns it into
 hours.
 

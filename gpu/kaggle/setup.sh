@@ -9,6 +9,10 @@
 # Python 3.12 venvs under $ARL_VENVS (default /tmp/arl-venvs: not saved with the output, so
 # each session installs again). Safe to run again. It never reads a token or an API key.
 set -euo pipefail
+# Kaggle sets UV_SYSTEM_PYTHON, which sends `uv pip install` into the image's Python 3.13 and
+# leaves a uv venv empty (P3 hit this, 2026-11-03). Everything here goes into the Python 3.12
+# venvs below, always with an explicit --python, so it is switched off.
+unset UV_SYSTEM_PYTHON
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 UV_VERSION="0.13.6"
@@ -55,6 +59,12 @@ if [[ "${JUDGE:-0}" == 1 ]]; then
   [[ -x "$VENVS/vllm/bin/python" ]] || "$UV" venv --managed-python --python 3.12 "$VENVS/vllm"
   "$UV" pip install --python "$VENVS/vllm/bin/python" "$JUDGE_VLLM_SPEC"
 fi
+
+say "Check the venvs are the ones that got the packages"
+"$VENVS/project/bin/python" -c 'import app, kaavali, runlog' ||
+  die "the project venv is empty: packages went elsewhere"
+"$VENVS/train/bin/python" -c 'import art, unsloth, app' ||
+  die "the training venv is empty: packages went elsewhere"
 
 say "Versions"
 "$VENVS/train/bin/python" -c 'import importlib.metadata as m, torch
