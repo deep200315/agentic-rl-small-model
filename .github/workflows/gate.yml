@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ env.VASTGPU_REPO }}
-          ref: v0.9.0
+          ref: v0.10.0
           path: 00-vastgpu
       # setup-uv publishes no moving major tag after v7, so pin the release.
       - uses: astral-sh/setup-uv@v10.3.3
