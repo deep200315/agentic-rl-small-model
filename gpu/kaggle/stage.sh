@@ -2,8 +2,11 @@
 # Kaggle stages: 2x T4 16 GB (fp16, no bf16), 12 h sessions, 30 GPU-hours a week. Run in a GPU
 # session from the repo root after gpu/kaggle/setup.sh (vastgpu's Kaggle backend does both):
 #
-#   bash gpu/kaggle/stage.sh smoke           ~20 min: GPU checks, 3 SFT steps and the merge, GRPO
-#                                            1 step then resumed to 2, a 2-task eval
+#   bash gpu/kaggle/stage.sh cpucheck        a CPU session (no GPU quota): the weight copy and disk,
+#                                            the SFT text and its response-only masking with the
+#                                            real tokenizer, the judge's and ART's vLLM arguments
+#   bash gpu/kaggle/stage.sh smoke           GPU checks, 3 SFT steps and the merge, GRPO 1 step then
+#                                            resumed to 2, a 2-task eval; hard limit 25 min
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
 #   bash gpu/kaggle/stage.sh grpo REWARD     verifiable (week 1: rollouts on GPU 1) | judge | mix
 #                                            (week 2: training on GPU 0, the judge on GPU 1); resumes
@@ -61,9 +64,12 @@ export ARL_LEDGER_PATH="$RESULTS/llm_ledger.json"
 export ARL_JUDGE_BASE_URL="${ARL_JUDGE_BASE_URL:-http://127.0.0.1:8102/v1}"
 export ARL_JUDGE_MODEL="${ARL_JUDGE_MODEL:-judge}"
 export ACCELERATE_MIXED_PRECISION=fp16 # T4: no bf16
-# Every job here is one process per GPU (no DDP), so no NCCL collective can hang; if one ever
-# does, fail instead of waiting out the default 30 min. `bounded` below caps every step anyway.
-export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
+# Every job here is one process per GPU (no DDP), so no NCCL collective should run. If one hangs
+# anyway, PyTorch's NCCL watchdog aborts it after 2 min instead of its 8 min default (and the
+# 30 min collective timeout). `bounded` below caps every step regardless.
+export TORCH_NCCL_ASYNC_ERROR_HANDLING=1 NCCL_ASYNC_ERROR_HANDLING=1
+export TORCH_NCCL_ENABLE_MONITORING=1
+export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC="${TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC:-120}"
 # Cost per resolved ticket: Kaggle hours are free, so evaluations are priced at a reference L4
 # rate (owner's decision, 2026-11-03); results say "priced at a reference L4 rate; training ran
 # on free Kaggle T4".
@@ -75,26 +81,49 @@ die() {
   exit 1
 }
 
-preflight() { # under a minute, before anything heavy
+preflight() { # [cpu]: under a minute, before anything heavy
   local t0=$SECONDS
-  [[ "$(nvidia-smi -L | wc -l)" -ge 2 ]] || die "preflight: expected 2 GPUs, got $(nvidia-smi -L | wc -l)"
-  nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+  if [[ "${1:-}" != cpu ]]; then
+    [[ "$(nvidia-smi -L | wc -l)" -ge 2 ]] || die "preflight: expected 2 GPUs, got $(nvidia-smi -L | wc -l)"
+    nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+  fi
   [[ -x "$ARL" && -x "$TRAIN_ARL" ]] || die "preflight: run gpu/kaggle/setup.sh first"
   if [[ -d "$BASE_MODEL" ]]; then
     compgen -G "$BASE_MODEL/*.safetensors" >/dev/null || die "preflight: no weights in $BASE_MODEL"
   else
     echo "preflight: $BASE_MODEL is not cached under $INPUT; it will download from Hugging Face"
   fi
-  "$VENVS/train/bin/python" -c 'import torch; n = torch.cuda.device_count(); assert n >= 2, n; print("torch", torch.__version__, "GPUs", n, "bf16", torch.cuda.is_bf16_supported())'
+  if [[ "${1:-}" == cpu ]]; then
+    "$VENVS/train/bin/python" -c 'import torch, trl, peft, transformers, datasets; print("torch", torch.__version__, "trl", trl.__version__, "transformers", transformers.__version__, "(CPU check: no GPU)")'
+  else
+    "$VENVS/train/bin/python" -c 'import torch; n = torch.cuda.device_count(); assert n >= 2, n; print("torch", torch.__version__, "GPUs", n, "bf16", torch.cuda.is_bf16_supported())'
+  fi
   df -h /tmp /kaggle/working 2>/dev/null | tail -n +2 || true
   echo "preflight ok in $((SECONDS - t0)) s"
 }
 
-bounded() { # run a step, killed if it would outlive the session (a hang never eats the quota)
-  local left
+step_cap() { # seconds the next step may run: to 10 min before the session limit, or to the
+  # stage's own deadline (STAGE_DEADLINE, epoch seconds), whichever comes first
+  local left cap until
   left="$("$ARL" session-left)"
   ((left > 900)) || die "less than 15 min left in this session"
-  timeout --signal=TERM --kill-after=120 "$((left - 600))s" "$@"
+  cap=$((left - 600))
+  if [[ -n "${STAGE_DEADLINE:-}" ]]; then
+    until=$((STAGE_DEADLINE - $(date +%s)))
+    ((until > 60)) || die "the stage's time limit is reached"
+    if ((until < cap)); then cap=$until; fi
+  fi
+  echo "$cap"
+}
+
+bounded() { # run a step, killed at its cap (a hang never eats the quota)
+  local cap status=0
+  cap="$(step_cap)"
+  timeout --signal=TERM --kill-after=60 "${cap}s" "$@" || status=$?
+  if ((status == 124 || status == 137)); then
+    echo "error: stopped after ${cap} s, the time limit: $*" >&2
+  fi
+  return "$status"
 }
 
 sample_memory() { # every 2 s, both GPUs, until the stage ends
@@ -114,7 +143,7 @@ local_copy() { # model dir: copied from $INPUT to local disk once per session; p
   # Loading reads safetensors at random through mmap, which the /kaggle/input mount serves
   # slowly; one sequential copy per file (4 at a time) is read fast. Anything not under $INPUT
   # (a local folder, a Hugging Face id) is printed unchanged.
-  local src="$1" dst t0 mib
+  local src="$1" dst t0 mib cap
   if [[ ! -d "$src" || "$src" != "$INPUT"/* ]]; then
     echo "$src"
     return 0
@@ -122,10 +151,11 @@ local_copy() { # model dir: copied from $INPUT to local disk once per session; p
   dst="$LOCAL_WEIGHTS/$(basename "$src")"
   if [[ ! -e "$dst/.complete" ]]; then
     t0=$SECONDS
+    cap="$(step_cap)"
     rm -rf "$dst"
     (cd "$src" && find . -type d -exec mkdir -p "$dst/{}" \; &&
-      find . -type f -print0 | xargs -0 -P 4 -I{} cp {} "$dst/{}") ||
-      die "could not copy $src to $dst"
+      find . -type f -print0 | xargs -0 -P 4 -I{} timeout "$cap" cp {} "$dst/{}") ||
+      die "could not copy $src to $dst within ${cap} s"
     touch "$dst/.complete"
     mib=$(($(du -sk "$dst" | cut -f1) / 1024))
     echo "copied $mib MiB from $src in $((SECONDS - t0)) s (about" \
@@ -188,13 +218,18 @@ evaluate() { # reward [--baseline]
   mkdir -p "$RESULTS/done" && touch "$marker"
 }
 
+judge_args() { # the judge's `vllm serve` arguments, one per line (judge, and the CPU check)
+  # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
+  printf '%s\n' "$JUDGE_MODEL" --host 127.0.0.1 --port 8102 --served-model-name judge \
+    --dtype half --max-model-len 8192 --gpu-memory-utilization 0.80 $JUDGE_FLAGS
+}
+
 judge() {
+  local args
   mkdir -p "$RESULTS/logs"
   JUDGE_MODEL="$(local_copy "$JUDGE_MODEL")"
-  # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
-  CUDA_VISIBLE_DEVICES=1 nohup "$VLLM" serve "$JUDGE_MODEL" --host 127.0.0.1 --port 8102 \
-    --served-model-name judge --dtype half --max-model-len 8192 --gpu-memory-utilization 0.80 \
-    $JUDGE_FLAGS >"$RESULTS/logs/judge.log" 2>&1 &
+  mapfile -t args < <(judge_args)
+  CUDA_VISIBLE_DEVICES=1 nohup "$VLLM" serve "${args[@]}" >"$RESULTS/logs/judge.log" 2>&1 &
   echo $! >"$RESULTS/logs/judge.pid"
   for _ in $(seq 1 120); do
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null && echo "judge up on GPU 1" && return 0
@@ -204,25 +239,54 @@ judge() {
 }
 
 stage="${1:-}"
-[[ "$stage" =~ ^(smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
-  sed -n '2,27p' "$0"
+[[ "$stage" =~ ^(cpucheck|smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
+  sed -n '2,30p' "$0"
   exit 2
 }
 echo "base model: $BASE_MODEL; results: $RESULTS; resume from: ${RESUME_FROM:-nothing}"
 case "$stage" in
+  cpucheck)
+    # A Kaggle CPU session, which costs no GPU quota: everything the smoke checks that needs no
+    # GPU, so a GPU session is never spent finding it. Hard limit: 40 min after this line.
+    CHECK="${CHECK_DIR:-gpu/results-kaggle-cpucheck}"
+    export ARL_DATA_DIR="$CHECK" ARL_RUNS_DIR="$CHECK/runlog" ARL_LEDGER_PATH="$CHECK/ledger.json"
+    export ARL_SESSION_STOP_HOURS="${CHECK_HOURS:-1.5}"
+    STAGE_DEADLINE=$(($(date +%s) + ${CHECK_MINUTES:-40} * 60))
+    export STAGE_DEADLINE
+    preflight cpu
+    df -h /tmp
+    BASE_MODEL="$(local_copy "$BASE_MODEL")"
+    JUDGE_MODEL="$(local_copy "$JUDGE_MODEL")"
+    df -h /tmp
+    "$ARL" sft-data --out "$CHECK/sft/train.jsonl"
+    # With the real tokenizer: the SFT text and its response-only masking on a few records. The
+    # tests that need CUDA skip here.
+    HF_HUB_OFFLINE=1 ARL_TEST_BASE_MODEL="$BASE_MODEL" ARL_TEST_SFT_DATA="$CHECK/sft/train.jsonl" \
+      bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q -rA -p no:cacheprovider
+    # vLLM's own parsers on the exact arguments: the judge's `vllm serve` line in the judge venv,
+    # ART's engine arguments in the training venv.
+    mapfile -t args < <(judge_args)
+    bounded "$VENVS/vllm/bin/python" gpu/kaggle/vllm_args.py serve "${args[@]}"
+    bounded "$VENVS/train/bin/python" gpu/kaggle/vllm_args.py art "$BASE_MODEL"
+    echo "cpu check passed"
+    ;;
   smoke)
     SMOKE="${SMOKE_DIR:-gpu/results-kaggle-smoke}"
     MERGED="/tmp/arl-smoke-merged"
     export ARL_DATA_DIR="$SMOKE" ARL_RUNS_DIR="$SMOKE/runlog" ARL_LEDGER_PATH="$SMOKE/ledger.json"
-    # The smoke has its own hard cap: 70 min after setup began, whatever the steps do.
-    export ARL_SESSION_STOP_HOURS="${SMOKE_HOURS:-1.17}"
+    # A hard wall-clock limit of 25 min from here (SMOKE_MINUTES): every step, the weight copy
+    # included, is capped at what is left of it, so a hang or a slow load stops the smoke
+    # instead of eating the quota. The kernel's own timeout (gpu/vastai.toml) is the backstop.
+    export ARL_SESSION_STOP_HOURS="${SMOKE_HOURS:-1.0}"
+    STAGE_DEADLINE=$(($(date +%s) + ${SMOKE_MINUTES:-25} * 60))
+    export STAGE_DEADLINE
     preflight
     sampler="$(sample_memory "$SMOKE/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$SMOKE/logs"' EXIT
     BASE_MODEL="$(local_copy "$BASE_MODEL")"
     # With the base model's tokenizer, the gpu tests also check the SFT data's chat template.
-    ARL_TEST_BASE_MODEL="$BASE_MODEL" bounded "$VENVS/train/bin/python" -m pytest tests/gpu -q \
-      -p no:cacheprovider
+    HF_HUB_OFFLINE=1 ARL_TEST_BASE_MODEL="$BASE_MODEL" bounded "$VENVS/train/bin/python" -m pytest \
+      tests/gpu -q -rA -p no:cacheprovider
     "$ARL" sft-data --out "$SMOKE/sft/train.jsonl"
     CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" train-sft "${PROFILE[@]}" \
       --base-model "$BASE_MODEL" --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" \

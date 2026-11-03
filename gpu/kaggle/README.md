@@ -49,7 +49,8 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | vastgpu stage | What runs | Estimate | Notes |
 | --- | --- | --- | --- |
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
-| `smoke` | `setup.sh`, then `stage.sh smoke` | ~0.35 h + setup, with the weight copy | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval |
+| `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- the judge's `vllm serve` line and ART's engine arguments, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
+| `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
 | `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
 | `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |

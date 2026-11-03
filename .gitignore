@@ -20,3 +20,4 @@ htmlcov/
 runs/
 gpu/results-kaggle/
 gpu/results-kaggle-smoke/
+gpu/results-kaggle-cpucheck/

@@ -5,8 +5,8 @@ install:
 	cd web && npm ci
 
 lint:
-	uv run ruff check src tests
-	uv run ruff format --check src tests
+	uv run ruff check src tests gpu/kaggle
+	uv run ruff format --check src tests gpu/kaggle
 	shellcheck gpu/*.sh gpu/kaggle/*.sh evals/*.sh
 
 typecheck:

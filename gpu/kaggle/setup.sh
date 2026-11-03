@@ -4,6 +4,8 @@
 # next to it, as the path dependencies in uv.lock expect:
 #
 #   bash gpu/kaggle/setup.sh            add JUDGE=1 in week 2 for the judge's vLLM
+#   CPU_CHECK=1 JUDGE=1 bash gpu/kaggle/setup.sh   a CPU session for `stage.sh cpucheck`: the
+#                                       same venvs; no GPU expected, Unsloth not imported
 #
 # Kaggle's image has Python 3.13; ART's stack needs 3.12, so everything runs in uv-managed
 # Python 3.12 venvs under $ARL_VENVS (default /tmp/arl-venvs: not saved with the output, so
@@ -37,8 +39,12 @@ for sibling in ../04-kaavali ../00-runlog ../00-vastgpu; do
 done
 
 say "GPUs"
-command -v nvidia-smi >/dev/null || die "nvidia-smi not found: run this in a Kaggle GPU session"
-nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv
+if [[ "${CPU_CHECK:-0}" == 1 ]]; then
+  echo "CPU check: no GPU expected"
+else
+  command -v nvidia-smi >/dev/null || die "nvidia-smi not found: run this in a Kaggle GPU session"
+  nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv
+fi
 
 say "uv $UV_VERSION"
 if [[ ! -x "$UV" ]]; then
@@ -63,13 +69,24 @@ fi
 say "Check the venvs are the ones that got the packages"
 "$VENVS/project/bin/python" -c 'import app, kaavali, runlog' ||
   die "the project venv is empty: packages went elsewhere"
-"$VENVS/train/bin/python" -c 'import art, unsloth, app' ||
-  die "the training venv is empty: packages went elsewhere"
+if [[ "${CPU_CHECK:-0}" == 1 ]]; then # Unsloth refuses to import without a GPU
+  "$VENVS/train/bin/python" -c 'import app, trl, peft, transformers' ||
+    die "the training venv is empty: packages went elsewhere"
+else
+  "$VENVS/train/bin/python" -c 'import art, unsloth, app' ||
+    die "the training venv is empty: packages went elsewhere"
+fi
+if [[ "${JUDGE:-0}" == 1 ]]; then
+  "$VENVS/vllm/bin/python" -c 'import vllm' || die "the judge venv is empty: packages went elsewhere"
+fi
 
 say "Versions"
 "$VENVS/train/bin/python" -c 'import importlib.metadata as m, torch
-for d in ("openpipe-art", "unsloth", "trl", "peft", "transformers", "torch", "bitsandbytes"):
+for d in ("openpipe-art", "unsloth", "trl", "peft", "transformers", "torch", "bitsandbytes", "vllm"):
     print(d, m.version(d))
-print("bf16 supported:", torch.cuda.is_bf16_supported())'
+print("bf16 supported:", torch.cuda.is_available() and torch.cuda.is_bf16_supported())'
+if [[ "${JUDGE:-0}" == 1 ]]; then
+  "$VENVS/vllm/bin/python" -c 'import importlib.metadata as m; print("judge vllm", m.version("vllm"))'
+fi
 echo
-echo "Done. Next: bash gpu/kaggle/stage.sh smoke"
+echo "Done. Next: bash gpu/kaggle/stage.sh smoke (or cpucheck in a CPU session)"

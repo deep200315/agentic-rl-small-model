@@ -1,9 +1,14 @@
-"""On the GPU host (after gpu/setup.sh): the trainer APIs the GPU stages call exist.
+"""On the GPU host (after gpu/kaggle/setup.sh or gpu/setup.sh): what the GPU stages call exists,
+and the SFT data trains on what it should.
 
-These are the names that could only be checked against the installed versions there (ART
-0.5.23 and the TRL it pins), so a wrong one fails here in seconds instead of mid-run.
+These could only be checked against the versions installed there (ART 0.5.23 and the TRL and
+Unsloth it pins), so a wrong name fails here in seconds instead of mid-run. The same file runs in
+a Kaggle CPU session (`stage.sh cpucheck`): tests that need CUDA, or a library that refuses to
+load without a GPU, skip there and say so. With ARL_TEST_BASE_MODEL (a local model folder), the
+chat-template tests run on real SFT records (ARL_TEST_SFT_DATA, else built here).
 """
 
+import importlib
 import inspect
 import os
 from pathlib import Path
@@ -11,65 +16,88 @@ from typing import Any
 
 import pytest
 
+from app.core.train.sft import QWEN_INSTRUCTION_PART, QWEN_RESPONSE_PART
+from app.schemas.sft import SFTRecord
+
 torch = pytest.importorskip("torch")
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+needs_base_model = pytest.mark.skipif(
+    not os.environ.get("ARL_TEST_BASE_MODEL"), reason="set ARL_TEST_BASE_MODEL to a local model"
+)
 
 
+def gpu_library(name: str) -> Any:
+    """Import a GPU-stack library. Without a GPU, one that refuses to load skips (Unsloth)."""
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        pytest.skip(f"{name} is not installed here (gpu/kaggle/setup.sh installs it)")
+    except Exception as exc:
+        if torch.cuda.is_available():
+            raise
+        pytest.skip(f"{name} does not load without a GPU ({type(exc).__name__})")
+
+
+@needs_cuda
 def test_a_cuda_device_is_visible() -> None:
     assert torch.cuda.device_count() >= 1
 
 
 def test_art_offers_what_the_grpo_stage_uses() -> None:
-    art = pytest.importorskip("art")
-    from art.local import LocalBackend
+    art = gpu_library("art")
+    local = gpu_library("art.local")
 
     for name in ("TrainableModel", "Trajectory", "TrajectoryGroup", "gather_trajectory_groups"):
         assert hasattr(art, name), name
     assert hasattr(art.dev, "InternalModelConfig")
-    assert hasattr(LocalBackend, "train")
+    assert hasattr(local.LocalBackend, "train")
 
 
 def test_trl_sft_config_takes_the_arguments_the_sft_stage_passes() -> None:
-    trl = pytest.importorskip("trl")
+    trl = gpu_library("trl")
     parameters = inspect.signature(trl.SFTConfig).parameters
     for name in ("completion_only_loss", "dataset_text_field", "max_length", "max_steps"):
         assert name in parameters, name
 
 
 def test_art_internal_config_has_the_keys_the_trainer_sets() -> None:
-    art = pytest.importorskip("art")
+    art = gpu_library("art")
     keys = set(art.dev.InternalModelConfig.__annotations__)
     for key in ("init_args", "engine_args", "trainer_args", "trainer_gpu_ids", "inference_gpu_ids"):
         assert key in keys, key
 
 
+@needs_cuda
 def test_unsloth_imports_and_the_card_reports_its_bf16_support() -> None:
-    pytest.importorskip("unsloth")
+    gpu_library("unsloth")
     # On a T4 this is False and every stage runs fp16; on an A100 it is True.
     assert isinstance(torch.cuda.is_bf16_supported(), bool)
 
 
+@needs_cuda
 def test_unsloth_masks_the_loss_to_responses_with_the_arguments_the_sft_stage_passes() -> None:
-    pytest.importorskip("unsloth")
-    from unsloth.chat_templates import train_on_responses_only
-
-    parameters = inspect.signature(train_on_responses_only).parameters
+    chat_templates = gpu_library("unsloth.chat_templates")
+    parameters = inspect.signature(chat_templates.train_on_responses_only).parameters
     assert {"trainer", "instruction_part", "response_part"} <= set(parameters)
 
 
-@pytest.mark.skipif(
-    not os.environ.get("ARL_TEST_BASE_MODEL"), reason="set ARL_TEST_BASE_MODEL to a local model"
-)
-def test_the_base_models_chat_template_gives_one_trained_span_per_assistant_turn() -> None:
-    """The real template, on real SFT records: what the response-only loss would train on."""
-    from transformers import AutoTokenizer
-
+def _records() -> list[SFTRecord]:
     from app.core.env.split import Split, split_tasks
     from app.core.sft.data import scripted_records
-    from app.core.train.sft import conversation_texts, response_spans
+    from app.core.train.sft import load_records
+
+    data = os.environ.get("ARL_TEST_SFT_DATA")
+    records = load_records(Path(data)) if data else scripted_records(split_tasks(Split.TRAIN), 1)
+    return records[:8]
+
+
+def _tokenizer_and_texts() -> tuple[Any, list[SFTRecord], list[str]]:
+    from transformers import AutoTokenizer
+
+    from app.core.train.sft import conversation_texts
 
     tokenizer = AutoTokenizer.from_pretrained(Path(os.environ["ARL_TEST_BASE_MODEL"]))
-    records = scripted_records(split_tasks(Split.TRAIN), per_cell=1)[:8]
+    records = _records()
     tools = [t.model_dump(mode="json") for t in records[0].tools]
 
     def render(messages: list[dict[str, Any]], add_generation_prompt: bool) -> str:
@@ -79,11 +107,67 @@ def test_the_base_models_chat_template_gives_one_trained_span_per_assistant_turn
             )
         )
 
-    for record, row in zip(records, conversation_texts(records, render), strict=True):
-        spans = response_spans(row["text"])
+    return tokenizer, records, [row["text"] for row in conversation_texts(records, render)]
+
+
+def _occurrences(ids: list[int], part: list[int]) -> int:
+    return sum(ids[i : i + len(part)] == part for i in range(len(ids) - len(part) + 1))
+
+
+@needs_base_model
+def test_the_base_models_chat_template_gives_one_trained_span_per_assistant_turn() -> None:
+    """The real template, on real SFT records: what the response-only loss would train on."""
+    from app.core.train.sft import response_spans
+
+    _, records, texts = _tokenizer_and_texts()
+    for record, text in zip(records, texts, strict=True):
+        spans = response_spans(text)
         assistants = [m for m in record.messages if m.role == "assistant"]
         for span, message in zip(spans, assistants, strict=True):
             assert message.content.strip()[:30] in span
             for call in message.tool_calls or []:
                 assert call.function.name in span
         assert not any("<tool_response>" in span for span in spans)
+
+
+@needs_base_model
+def test_the_turn_headers_tokenize_the_same_inside_every_conversation() -> None:
+    """Unsloth finds turns by token ids, not text: each header must keep its ids in context."""
+    tokenizer, records, texts = _tokenizer_and_texts()
+    response = tokenizer(QWEN_RESPONSE_PART, add_special_tokens=False)["input_ids"]
+    instruction = tokenizer(QWEN_INSTRUCTION_PART, add_special_tokens=False)["input_ids"]
+    for record, text in zip(records, texts, strict=True):
+        ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+        assistants = sum(m.role == "assistant" for m in record.messages)
+        assert _occurrences(ids, response) == assistants, record.task_id
+        assert _occurrences(ids, instruction) >= 1, record.task_id
+
+
+@needs_base_model
+def test_unsloths_response_only_masking_trains_exactly_the_assistant_turns() -> None:
+    """Unsloth's own masking function on a tiny batch, against the spans worked out from text."""
+    from app.core.train.sft import response_spans
+
+    try:
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+    except Exception as exc:
+        if torch.cuda.is_available():
+            raise
+        pytest.skip(f"unsloth_zoo does not load without a GPU ({type(exc).__name__})")
+    if "return_function" not in inspect.signature(train_on_responses_only).parameters:
+        pytest.skip("this unsloth_zoo has no return_function: checked with a trainer on the GPU")
+
+    tokenizer, _, texts = _tokenizer_and_texts()
+    mask = train_on_responses_only(
+        None,
+        instruction_part=QWEN_INSTRUCTION_PART,
+        response_part=QWEN_RESPONSE_PART,
+        tokenizer=tokenizer,
+        return_function=True,
+    )
+    batch = [tokenizer(text, add_special_tokens=False)["input_ids"] for text in texts[:4]]
+    labels = mask({"input_ids": batch})["labels"]
+    for text, ids, row in zip(texts, batch, labels, strict=False):
+        trained = tokenizer.decode([i for i, label in zip(ids, row, strict=True) if label != -100])
+        expected = "".join(response_spans(text))
+        assert "".join(trained.split()) == "".join(expected.split())

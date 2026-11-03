@@ -453,7 +453,7 @@ The tests live in one folder per marker (ENGINEERING.md §12); the marker comes 
 | marker | folder | what | tests |
 | --- | --- | --- | ---: |
 | unit | `tests/unit/` | one piece in process, including every eval metric on hand-checked examples | 120 |
-| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary, reading git checkouts (the gate's Kaavali pin), the Kaggle weight copy | 41 |
+| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary, reading git checkouts (the gate's Kaavali pin), the Kaggle stage functions (weight copy, step caps) | 45 |
 | e2e | `tests/e2e/` | the `arl` command line end to end, including the experiment logs it leaves | 27 |
 | live | `tests/live/` | real Azure calls; only with `--live`, never in `make test` | 2 |
 | gpu | `tests/gpu/` | the ART and TRL names the GPU stages use; skipped without CUDA | 3 |
