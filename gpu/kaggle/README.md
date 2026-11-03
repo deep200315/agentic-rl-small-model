@@ -147,6 +147,27 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     with the tokenizer alone, before the weights load.
   - **New check:** the smoke's GPU tests now check the real chat template on real SFT records.
   - **Peak memory:** GPU 0 3,271 MiB of 15,360; GPU 1 3 MiB.
+- **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
+  - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
+    vastgpu `v0.9.0`.
+  - **Weight copy:** the 4B base, 7,687 MiB, in 57 s; the 8B AWQ judge, 5,831 MiB, in 56 s
+    (100–190 MiB/s across runs). 927 GB of disk was free afterwards.
+  - **ART's vLLM runtime:** built during setup in 62–68 s: vLLM 0.25.1, torch 2.11.0+cu130 with
+    `sm_75`. Preflight took 13–17 s.
+  - **With the real tokenizer on real SFT records (72 records):** these pass:
+    - one trained span per assistant turn, with no tool result in any span;
+    - the turn headers keep the same token ids in context;
+    - Unsloth's own response-only masking trains exactly the assistant turns.
+  - **vLLM's own parser:** it accepts the judge's `vllm serve` line (fp16, 8,192 tokens, reasoning
+    parser qwen3, thinking off) and ART's engine arguments for all three rewards. The compiled
+    kernels are installed in both vLLMs. vLLM 0.25 names them `_C_stable_libtorch`, so its
+    "No module named 'vllm._C'" warning on a CPU is harmless.
+  - **Not checked on a CPU:** the CUDA tests, and vLLM's model-config inspection, which imports
+    the GPU attention kernels. The smoke covers both.
+  - **What each run found:**
+    - v1: the version list asked the training venv for vLLM;
+    - v2: vLLM cannot build its parser without detecting a device;
+    - v3: ART's vLLM plugins import CUDA kernels.
 - **Unconfirmed until the smoke stage runs:**
   - ART 0.5.23 on T4: issues #176 and #344 were on older versions.
   - ART's vLLM runtime on a T4. ART picks CUDA 12 or 13 from `nvidia-smi`; it is pinned to cuda13, the profile Kaggle's driver reports, and setup builds it before the smoke's clock starts. The CPU check confirms the build, not that it runs on a GPU.
