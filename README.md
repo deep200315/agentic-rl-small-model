@@ -213,22 +213,26 @@ No network call. It prints the agent calls of one model's evaluation:
 - The plan also prints a rough token estimate (characters ÷ 4).
 
 ```bash
-ARL_HARD_LIMIT=1 uv run arl frontier smoke sol
+ARL_HARD_LIMIT=1 uv run arl frontier smoke gpt4o
 ```
 
 This makes exactly one real call. It sends one conversation, a lost card up to the customer's
 verification details, and checks two things: that the key works, and that the model calls
 `verify_customer` with the right arguments. The result goes to `.arl/frontier/smoke-<deployment>.json`.
 
-Smoke results (3 real calls, 2026-11-03):
+Smoke results (4 real calls, 2026-11-03; the owner allowed 5):
 
 - **gpt-4o** answered correctly: it called `verify_customer` with the right arguments.
-- **gpt-6.1-sol** rejected the request on chat completions (HTTP 400, `invalid_request_error`):
-  "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions.
-  To use function tools, use /v1/responses or set reasoning_effort to 'none'."
-  - So sol can only be the frontier model in one of two ways: with `reasoning_effort: "none"` on
-    chat completions, or through the Responses API.
-  - Kaavali's client supports neither yet.
+- **gpt-6.1-sol** can't use function tools on chat completions. It failed both ways with HTTP 400:
+  - Reasoning left at its default (`invalid_request_error`): "Function tools with reasoning_effort
+    are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use
+    /v1/responses or set reasoning_effort to 'none'."
+  - With `reasoning_effort: "none"` (`unsupported_value`): "'reasoning_effort' does not support
+    'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'."
+- So sol needs the Responses API, which Kaavali's client does not speak. `arl` refuses sol before
+  sending anything.
+- **gpt-6-luna** is untested. It is sent with `reasoning_effort: "none"`, and its results say
+  "reasoning off".
 
 The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
 

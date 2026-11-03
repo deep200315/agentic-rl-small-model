@@ -103,9 +103,17 @@ def azure_target(env: AzureEnv, deployment: AzureDeployment) -> AzureTarget:
 
 # The gpt-6 deployments are reasoning models: they reject `max_tokens` and `temperature`, so
 # Kaavali's Endpoint(reasoning=True) sends `max_completion_tokens` and no temperature. On chat
-# completions they also refuse function tools while reasoning is on (HTTP 400 from gpt-6.1-sol,
-# 2026-11-03), so they run with reasoning_effort "none", and every result says "reasoning off".
+# completions they also refuse function tools while reasoning is on, so they get
+# reasoning_effort "none" and every result says "reasoning off". gpt-6.1-sol accepts neither:
+# measured on Azure, 2026-11-03 (HTTP 400 both ways). Tools there need the Responses API, which
+# Kaavali's client does not speak, so it is refused before any call.
 REASONING = frozenset({AzureDeployment.LUNA, AzureDeployment.SOL})
+NO_CHAT_TOOLS = {
+    AzureDeployment.SOL: "gpt-6.1-sol refuses function tools on chat completions: with reasoning "
+    "on (HTTP 400 invalid_request_error) and it rejects reasoning_effort 'none' (HTTP 400 "
+    "unsupported_value; it allows low, medium, high, xhigh). It needs the Responses API, which "
+    "is not built. Use another deployment."
+}
 REASONING_OFF = " (reasoning off)"
 
 
@@ -115,6 +123,8 @@ def chat_agent(endpoint: Endpoint, settings: Settings) -> OpenAICompatAgent:
 
 
 def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
+    if deployment in NO_CHAT_TOOLS:
+        raise ConfigError(NO_CHAT_TOOLS[deployment])
     target = azure_target(load_azure(settings.azure_env_file), deployment)
     if target.missing:
         raise ConfigError(f"{settings.azure_env_file} lacks {', '.join(target.missing)}")
