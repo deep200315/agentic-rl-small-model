@@ -174,7 +174,16 @@ def test_dashboard_is_served_after_the_api(
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<div id=root></div>", encoding="utf-8")
+    (dist / "assets").mkdir()
+    (dist / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
+    (dist / "favicon.svg").write_text("<svg/>", encoding="utf-8")
     monkeypatch.setattr(main, "WEB_DIST", dist)
     client = TestClient(main.create_app(settings))
     assert "root" in client.get("/").text
     assert client.get("/api/v1/health").json()["runs"] == 0
+    # Client-side routes get index.html on a refresh; files and unknown API paths do not.
+    assert "root" in client.get("/runs/some-run").text
+    assert client.get("/assets/app.js").text == "console.log(1)"
+    assert client.get("/favicon.svg").text == "<svg/>"
+    assert client.get("/api/v1/nope").status_code == 404
+    assert "root" in client.get("/../pyproject.toml").text

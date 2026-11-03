@@ -6,8 +6,9 @@ this module does not create the database.
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
@@ -30,7 +31,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(api_router)
-    # Mounted last, so /api/v1 routes match before the dashboard's catch-all.
+    # Registered last, so /api/v1 routes match before the dashboard's catch-all.
     if (WEB_DIST / "index.html").exists():
-        app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
+        app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def dashboard(path: str) -> FileResponse:
+            """Files from web/dist; any other path is a client-side route: index.html."""
+            if path.startswith("api/"):
+                raise HTTPException(status_code=404)
+            file = (WEB_DIST / path).resolve()
+            if path and file.is_file() and file.is_relative_to(WEB_DIST):
+                return FileResponse(file)
+            return FileResponse(WEB_DIST / "index.html")
+
     return app

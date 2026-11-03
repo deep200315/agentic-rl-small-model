@@ -134,7 +134,11 @@ class EvalSummary(BaseModel):
 
 
 class CostComparison(BaseModel):
-    """Trained model vs frontier model. `ratio` = frontier cost per ticket / ours."""
+    """Trained model vs frontier model.
+
+    `ratio` = frontier cost per resolved ticket / ours (above 1: ours is cheaper);
+    `success_delta` = our task success minus the frontier model's.
+    """
 
     model_config = ConfigDict(frozen=True)
 
