@@ -35,14 +35,19 @@ def test_a_planted_value_is_found_and_the_finding_does_not_repeat_it(tmp_path: P
     assert all(KEY not in str(f) for f in findings)
 
 
+# Built at run time, so this file itself holds nothing shaped like a credential.
+FILLER = "abcdefghijklmnopqrstuvwxyz"
+HEX32 = "0123456789abcdef" * 2
+
+
 @pytest.mark.parametrize(
     ("text", "kind"),
     [
-        ("-----BEGIN RSA PRIVATE KEY-----", "private key block"),
-        ("token = sk-abcdefghijklmnopqrstuvwx", "sk- key"),
-        ("Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "bearer token"),
-        ('"api-key": "abcdefghijklmnopqrstuvwxyz"', "api-key header value"),
-        ("key 0123456789abcdef0123456789abcdef here", "azure-style key"),
+        ("-----BEGIN RSA " + "PRIVATE KEY-----", "private key block"),
+        ("token = " + "sk-" + FILLER, "sk- key"),
+        ("Authorization: " + "Bearer " + FILLER, "bearer token"),
+        ('"api-key": ' + f'"{FILLER}"', "api-key header value"),
+        (f"key {HEX32} here", "azure-style key"),
     ],
 )
 def test_credential_shapes_are_found(tmp_path: Path, text: str, kind: str) -> None:
@@ -51,6 +56,6 @@ def test_credential_shapes_are_found(tmp_path: Path, text: str, kind: str) -> No
 
 
 def test_lock_files_are_checked_for_values_only(tmp_path: Path) -> None:
-    lock = write(tmp_path, "uv.lock", "hash = 0123456789abcdef0123456789abcdef\n")
+    lock = write(tmp_path, "uv.lock", f"hash = {HEX32}\n")
     assert scan([lock], []) == []
     assert scan([lock], ["0123456789abcdef"]) == [Finding(lock, "value from .env.azure")]
