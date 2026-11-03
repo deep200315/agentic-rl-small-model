@@ -120,12 +120,12 @@ def run_eval(
         cost = CostModel(CostBasis.GPU_TIME, settings.gpu_usd_per_hour, "vast.ai dph")
         provenance = Provenance.REAL
     else:
+        real = frontier_agent(settings)
         if not settings.frontier_price_source or not settings.frontier_usd_per_m_completion:
             raise ConfigError(
                 "set ARL_FRONTIER_USD_PER_M_PROMPT / _COMPLETION and ARL_FRONTIER_PRICE_SOURCE "
                 "from the provider's price page first"
             )
-        real = frontier_agent(settings)
         make, model, default_role = (lambda t, k: real), real.name, EvalRole.FRONTIER
         cost = CostModel(CostBasis.API_TOKENS, source=settings.frontier_price_source)
         provenance = Provenance.REAL

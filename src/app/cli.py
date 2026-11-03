@@ -110,8 +110,9 @@ def eval_cmd(
         _fail(str(exc))
     except (BudgetExceededError, ProviderStoppedError) as exc:
         ledger = budget(settings).load()
+        reason = "the call budget is used up" if isinstance(exc, BudgetExceededError) else exc
         _fail(
-            f"stopped: {exc}\nreal calls used: {ledger.calls_used} of ARL_HARD_LIMIT="
+            f"stopped: {reason}\nreal calls used: {ledger.calls_used} of ARL_HARD_LIMIT="
             f"{settings.hard_limit}. Raise ARL_HARD_LIMIT only to a count the owner agreed."
         )
     _import(settings, [folder])
