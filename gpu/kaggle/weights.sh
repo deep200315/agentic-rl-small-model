@@ -8,6 +8,8 @@
 # results: run this stage with `vastgpu push` and `status` only, never `pull` or `run-all`,
 # which would download the whole output to the Mac.
 set -euo pipefail
+unset UV_SYSTEM_PYTHON              # Kaggle sets it; uv's own tool env is used here
+export HF_HUB_DISABLE_PROGRESS_BARS=1 # keep the kernel log readable
 
 OUT="${WEIGHTS_OUT:-/kaggle/working/weights}"
 [[ -d /kaggle/working ]] || {
@@ -23,3 +25,4 @@ for model in Qwen/Qwen3-4B-Instruct-2507 Qwen/Qwen3-8B-AWQ; do
   "$UV" tool run --from 'huggingface_hub[cli]' hf download "$model" --local-dir "$dir"
 done
 du -sh "$OUT"/*
+find "$OUT" -maxdepth 2 \( -name "*.safetensors" -o -name config.json \) -exec ls -l {} +
