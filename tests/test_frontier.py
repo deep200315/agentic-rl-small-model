@@ -54,7 +54,8 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             reasoning = {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "x"}
             call = {"type": "function_call", "call_id": "c1", "name": "verify_customer"}
             output = [reasoning, {**call, "arguments": arguments}]
-            usage = {"input_tokens": 2000, "output_tokens": 300}
+            details = {"reasoning_tokens": 256}
+            usage = {"input_tokens": 2000, "output_tokens": 300, "output_tokens_details": details}
             response = {"status": "completed", "output": output, "usage": usage}
             return httpx.Response(200, json=response, request=httpx.Request("POST", url))
         function = {"name": "verify_customer", "arguments": arguments}
@@ -157,14 +158,17 @@ def test_gpt6_deployments_go_through_the_responses_api_with_reasoning_on(
     body = posts[0]["json"]
     assert body["model"] == model and body["max_output_tokens"] == 4096
     assert "temperature" not in body and "max_tokens" not in body
-    assert "reasoning" not in body  # the deployment's default effort; sol rejects "none"
+    effort = {"sol": "low", "luna": None}[deployment]  # sol rejects "none"
+    assert body.get("reasoning") == ({"effort": effort} if effort else None)
     assert {t["name"] for t in body["tools"]} >= {"verify_customer", "block_card"}
     assert posts[0]["headers"]["api-key"] == FAKE_KEY
     saved = json.loads(
         (azure_file.parent / "data" / "frontier" / f"smoke-{deployment}.json").read_text()
     )
-    assert saved["model"] == f"{model} (Responses API, reasoning on)"
+    assert saved["model"] == f"{model}, reasoning {effort or 'default'} (Responses API)"
     assert saved["verify_call_correct"] is True and saved["prompt_tokens"] == 2000
+    assert saved["reasoning_tokens"] == 256 and saved["completion_tokens"] == 300
+    assert FAKE_KEY not in json.dumps(saved)
 
 
 def test_a_rejected_smoke_call_reports_the_providers_error_message(

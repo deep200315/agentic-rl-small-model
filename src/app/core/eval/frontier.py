@@ -10,13 +10,14 @@ keys stay `SecretStr` and are never printed, logged or written. Three tools, fro
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config import AzureDeployment, Settings
@@ -104,16 +105,24 @@ def azure_target(env: AzureEnv, deployment: AzureDeployment) -> AzureTarget:
 # The gpt-6 deployments are reasoning models, and on chat completions they refuse function
 # tools while reasoning is on; gpt-6.1-sol also rejects reasoning_effort "none" (HTTP 400 both
 # ways, measured on Azure 2026-11-03). So they go through the Responses API (Kaavali's
-# Endpoint(api="responses")) with reasoning at the deployment's default effort. The output limit
-# includes the hidden reasoning, hence the floor.
-RESPONSES = frozenset({AzureDeployment.LUNA, AzureDeployment.SOL})
+# Endpoint(api="responses")). The output limit includes the hidden reasoning, hence the floor.
+# sol runs at effort "low" (the owner's choice); luna keeps its deployment default.
+RESPONSES_EFFORT: dict[AzureDeployment, Literal["low"] | None] = {
+    AzureDeployment.SOL: "low",
+    AzureDeployment.LUNA: None,
+}
 RESPONSES_MIN_OUTPUT_TOKENS = 4096
-RESPONSES_LABEL = " (Responses API, reasoning on)"
+
+
+def label(endpoint: Endpoint) -> str:
+    """How results name the model, e.g. "gpt-6.1-sol, reasoning low (Responses API)"."""
+    if endpoint.api != "responses":
+        return endpoint.model
+    return f"{endpoint.model}, reasoning {endpoint.reasoning_effort or 'default'} (Responses API)"
 
 
 def chat_agent(endpoint: Endpoint, settings: Settings) -> OpenAICompatAgent:
-    label = endpoint.model + (RESPONSES_LABEL if endpoint.api == "responses" else "")
-    return OpenAICompatAgent(ChatClient(endpoint, budget(settings)), label)
+    return OpenAICompatAgent(ChatClient(endpoint, budget(settings)), label(endpoint))
 
 
 def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
@@ -126,9 +135,10 @@ def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
         model=target.model,
         api_key=target.api_key,
         auth="api-key",  # Azure's header for API keys
-        reasoning=deployment in RESPONSES,
-        api="responses" if deployment in RESPONSES else "chat",
-        min_output_tokens=RESPONSES_MIN_OUTPUT_TOKENS if deployment in RESPONSES else 0,
+        reasoning=deployment in RESPONSES_EFFORT,
+        reasoning_effort=RESPONSES_EFFORT.get(deployment),
+        api="responses" if deployment in RESPONSES_EFFORT else "chat",
+        min_output_tokens=RESPONSES_MIN_OUTPUT_TOKENS if deployment in RESPONSES_EFFORT else 0,
         timeout_s=settings.request_timeout_s,
         usd_per_m_prompt=settings.frontier_usd_per_m_prompt,
         usd_per_m_completion=settings.frontier_usd_per_m_completion,
@@ -224,6 +234,34 @@ def call_plan(plan: EvalPlan, trials: int) -> CallPlan:
     )
 
 
+@contextmanager
+def raw_usage() -> Iterator[dict[str, Any]]:
+    """The provider's own `usage` object of the calls made inside the block.
+
+    Kaavali's Usage keeps only input and output totals; this keeps the split (reasoning tokens)
+    for the smoke report. It wraps `httpx.post`, which Kaavali's client calls, and records only
+    the reply's usage counts, never the request.
+    """
+    seen: dict[str, Any] = {}
+    post = httpx.post
+
+    def recording(*args: Any, **kwargs: Any) -> httpx.Response:
+        response = post(*args, **kwargs)
+        try:
+            usage = response.json().get("usage")
+        except (ValueError, AttributeError):
+            usage = None
+        if isinstance(usage, dict):
+            seen.update(usage)
+        return response
+
+    httpx.post = recording
+    try:
+        yield seen
+    finally:
+        httpx.post = post
+
+
 class SmokeResult(BaseModel):
     """One real call: did auth work, and did the model call verify_customer correctly?"""
 
@@ -239,6 +277,8 @@ class SmokeResult(BaseModel):
     completion_tokens: int
     latency_ms: float
     cost_usd: float
+    reasoning_tokens: int | None = None  # from the provider's usage details, when it sends them
+    provider_usage: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 def smoke_conversation() -> tuple[Task, list[Message]]:
@@ -261,7 +301,9 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
     """Exactly one real call through the budgeted client (needs ARL_HARD_LIMIT room for it)."""
     task, messages = smoke_conversation()
     agent = chat_agent(azure_endpoint(settings, deployment), settings)
-    reply = agent.respond(messages, tool_specs())
+    with raw_usage() as usage:
+        reply = agent.respond(messages, tool_specs())
+    details = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
     expected = task.expected_actions[0]
     calls = reply.message.tool_calls
     return SmokeResult(
@@ -277,6 +319,8 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
         completion_tokens=reply.usage.completion_tokens,
         latency_ms=reply.latency_ms,
         cost_usd=reply.usage.cost_usd,
+        reasoning_tokens=details.get("reasoning_tokens"),
+        provider_usage=usage,
     )
 
 

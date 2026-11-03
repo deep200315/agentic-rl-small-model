@@ -265,7 +265,8 @@ def frontier_smoke(
     typer.echo(
         f"{deployment.value} ({result.model}): tool calls {result.tool_calls or 'none'}, "
         f"verify_customer correct: {result.verify_call_correct}, "
-        f"tokens {result.prompt_tokens} in / {result.completion_tokens} out, "
+        f"tokens {result.prompt_tokens} in / {result.completion_tokens} out "
+        f"(reasoning {result.reasoning_tokens if result.reasoning_tokens is not None else '?'}), "
         f"{result.latency_ms:.0f} ms. Saved {out}"
     )
 
