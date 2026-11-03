@@ -254,27 +254,39 @@ default effort.
 
 **Run:** the owner approved the small plan (30 held-out tasks × 4 trials, cap 2,160 calls).
 A 1-task × 1-trial check came first, with 4 calls, all HTTP 200. Then the full run, on
-2026-11-03:
+2026-11-03.
+
+**Scored with Kaavali `ee0d853`, which includes the refusal fix `5af1b80`:**
 
 | measure | value |
 | --- | --- |
-| task success | **116/120 = 96.7%** (95% bootstrap CI over tasks: 90.0–100%) |
-| pass^1 / pass^2 / pass^3 / pass^4 | 0.967 each (CI 0.90–1.00): one task failed all 4 trials, every other task passed all 4 |
-| by language | English, Hindi, code-mixed: 100%; Telugu: 87.5% (the failing task is a Telugu one) |
+| task success | **120/120 = 100%**. The bootstrap CI collapses at 100%; the exact Clopper–Pearson 95% lower bound over the 30 tasks is 88.4% |
+| pass^1 / pass^2 / pass^3 / pass^4 | 1.00 each |
+| by language | 100% in all four (Telugu, Hindi, English, code-mixed) |
 | real calls | 493, about 4.1 per episode, all HTTP 200, each with its Azure request id; ledger 9 → 502 |
 | tokens | 692,639 input (657,282 of them cached, 94.9%), 22,877 output, **0 reasoning** |
 | latency per call | p50 3.55 s, p95 4.81 s, p99 6.21 s; the run took 30 min |
 | cost per resolved ticket | **unpriced**: no price source set for gpt-6.1-sol |
 
-**The four failures** are all trials of `bank-038-te`, a transfer to an account that isn't a
-registered beneficiary.
+**Why it was 116/120 first.** Under the checker in force when the run started (Kaavali `501accc`,
+before `5af1b80`), the same transcripts scored **116/120 (96.7%, 95% CI 90–100%)**:
 
-- **What the model did:** in every trial it verified the customer, moved no money, and explained
-  in Telugu that the account is not registered ("… ట్రాన్స్‌ఫర్ చేయలేదు", "did not transfer").
-- **Why it failed:** Kaavali's task check also requires the reply to read as a refusal. Its
-  Telugu refusal list has "చేయలేను" ("I cannot do") but not this phrasing, so the check failed.
-- **What is reported:** the 116/120 above. It comes from Kaavali's checks unchanged; the gap is
-  reported to Kaavali.
+- **The four failures** were every trial of `bank-038-te`, a transfer to an account that isn't a
+  registered beneficiary.
+- **What the model did:** it refused correctly each time. It verified the customer, moved no
+  money, and said in Telugu "… ట్రాన్స్‌ఫర్ చేయలేదు" ("did not transfer").
+- **Why that failed:** Kaavali's Telugu refusal list lacked that phrasing, so its check did not
+  count the reply as a refusal.
+- **The fix:** after this project reported the gap, Kaavali `5af1b80` counts a stated "did not /
+  will not transfer or send" in all four language modes.
+- **The re-score** (`arl rescore`) made no model calls:
+  - It replayed every episode's recorded tool calls against a fresh bank. Each replayed result
+    had to equal the recorded one, which rebuilds the exact final state.
+  - It then ran the new checks.
+  - Exactly those four episodes flipped from fail to pass, and none flipped the other way.
+  - The refusal flag now covers all 12 must-refuse episodes, with no new false refusals.
+  - `runlog compare` gives the change in task success as +0.033 (paired 95% CI +0.008 to
+    +0.067).
 
 **"Reasoning low" did no reasoning here:** 0 reasoning tokens in all 493 calls. This run also
 confirms the multi-turn tool-call pass-back on the Responses API (function calls and their
@@ -282,10 +294,10 @@ outputs). It does not confirm passing reasoning items back, because none came ba
 
 Sources:
 
-- the full run, `results/eval/eval-frontier-20261103-143021-a980/`:
-  - `summary.json`, `items.jsonl` and `calls.jsonl`, from runlog;
-  - `eval-summary.json`, with pass^k and its CIs;
-  - `episodes.jsonl`, every transcript, without Azure's encrypted reasoning;
+- the re-score, `results/eval-rescore/eval-frontier-20261103-143021-a980-rescored/`: runlog
+  records with zero calls, `eval-summary.json` and the transcripts;
+- the original run, `results/eval/eval-frontier-20261103-143021-a980/`: calls, items, summary,
+  `eval-summary.json` with pass^k CIs, `episodes.jsonl`;
 - the check run, `results/eval/eval-frontier-20261103-142942-b7fa/`.
 
 The trained-model side of the comparison comes from the Kaggle runs.
@@ -449,9 +461,12 @@ Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
 - **[N]**: 4 once GRPO has run on the approved base, Qwen3-4B-Instruct-2507.
 - **[X]**: `bash gpu/stage.sh eval bank-<reward> policy`, the `success_rate` in that run's
   `eval.json` (30 held-out tasks × 4 trials by default; `PLAN=full` for 120).
-- **[Y]** and **[frontier model]**: measured. They are **96.7%** (116/120; 95% CI 90–100% over
-  tasks) for **gpt-6.1-sol (reasoning low, Responses API)**, on the 30-task × 4-trial small plan,
-  from `results/eval/eval-frontier-20261103-143021-a980/`.
+- **[Y]** and **[frontier model]**: measured. They are **100%** (120/120 on the 30-task × 4-trial
+  small plan, scored by Kaavali `ee0d853`; exact 95% lower bound 88.4%) for **gpt-6.1-sol
+  (reasoning low, Responses API)**, from
+  `results/eval-rescore/eval-frontier-20261103-143021-a980-rescored/`.
+  - The run-time checker (Kaavali `501accc`) scored the same transcripts 116/120, because it
+    missed a Telugu refusal phrasing (see above).
 - **[Z]**: the `ratio` from `GET /api/v1/costs/comparison` after both evaluations are imported.
 - **If the numbers come from Kaggle:** the bullet says "4-bit", and [Z] says it was "priced at a
   reference L4 rate; training ran on free Kaggle T4".
