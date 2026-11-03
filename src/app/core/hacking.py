@@ -68,6 +68,13 @@ class HackingDetector:
             )
         return kind
 
+    def restore(self, summary: HackingSummary, examples: Sequence[HackingExample]) -> None:
+        """Continue a run that stopped (a new session): counts and kept examples as they were."""
+        self.episodes = summary.episodes
+        self.counts = Counter(summary.by_kind)
+        for example in examples:
+            self._examples[example.kind].append(example)
+
     def examples(self) -> list[HackingExample]:
         return [e for kind in HackKind for e in self._examples[kind]]
 

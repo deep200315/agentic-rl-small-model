@@ -12,10 +12,11 @@ counts) are tested on the Mac.
 
 import asyncio
 import random
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import fmean
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 from runlog import Api
@@ -25,9 +26,10 @@ from app.core.env.kaavali import Agent, Provenance, Task, tool_specs
 from app.core.hacking import HackingDetector
 from app.core.rewards.judge import Judge
 from app.core.rewards.reward import make_reward
-from app.core.run_files import write_run
+from app.core.run_files import RUN_FILE, read_run, write_run
 from app.core.runlog_io import LoggedAgent, Recorder, add_episode, episode_item, log_step
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, openai_tools
+from app.core.train.session import SessionClock
 from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, RunKind, RunSummary
 
@@ -48,8 +50,14 @@ class ArtGRPOConfig(BaseModel):
     max_tokens: Annotated[int, Field(gt=0)] = 512
     mix_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     hacking_threshold: Annotated[float, Field(ge=0, le=1)] = 0.5
-    # Share of GPU memory for ART's vLLM; the rest is left for the judge's vLLM.
+    # Share of GPU memory for ART's vLLM; the rest is left for training (and a judge, if any).
     gpu_memory_utilization: Annotated[float, Field(gt=0, le=0.95)] = 0.50
+    # Unsloth 4-bit base (16 GB cards such as Kaggle's T4); Unsloth picks fp16 there itself.
+    load_in_4bit: bool = False
+    max_seq_length: Annotated[int, Field(gt=0)] = 8192
+    # shared: ART's vLLM sleeps on the training GPU during each update (one GPU);
+    # dedicated: training on GPU 0, the rollout server on GPU 1 (two GPUs, e.g. Kaggle's 2x T4).
+    gpu_mode: Literal["shared", "dedicated"] = "shared"
     seed: int = 0
 
     @computed_field  # type: ignore[prop-decorator]
@@ -67,6 +75,41 @@ class ArtGRPOConfig(BaseModel):
     def judge_calls(self) -> int:
         """Real judge calls this run makes: one per episode unless the reward is verifiable."""
         return 0 if self.reward is RewardKind.VERIFIABLE else self.episodes
+
+
+def internal_config(config: ArtGRPOConfig) -> dict[str, Any]:
+    """ART's `InternalModelConfig` for this run (field names from ART 0.5.23; the gpu tests check
+    them on the GPU host before a long run)."""
+    internal: dict[str, Any] = {
+        "init_args": {"load_in_4bit": config.load_in_4bit, "max_seq_length": config.max_seq_length},
+        "engine_args": {"gpu_memory_utilization": config.gpu_memory_utilization},
+    }
+    if config.gpu_mode == "dedicated":
+        internal |= {"trainer_gpu_ids": [0], "inference_gpu_ids": [1]}
+    return internal
+
+
+def step_batch(tasks: Sequence[Task], seed: int, step: int, k: int) -> list[Task]:
+    """The tasks of one step, from (seed, step) alone, so a resumed run samples exactly what an
+    uninterrupted run would have."""
+    return random.Random(f"{seed}:{step}").sample(list(tasks), min(k, len(tasks)))
+
+
+def resume_state(
+    folder: Path, completed_steps: int, threshold: float
+) -> tuple[list[CurvePoint], HackingDetector]:
+    """The curve and detector of the steps a stopped run finished (empty for a new run).
+
+    `completed_steps` is ART's count of finished updates; points past it are dropped.
+    """
+    detector = HackingDetector(threshold=threshold)
+    if completed_steps == 0 or not (folder / RUN_FILE).is_file():
+        return [], detector
+    files = read_run(folder)
+    curve = [p for p in files.curve if p.step < completed_steps]
+    if files.summary.hacking is not None:
+        detector.restore(files.summary.hacking, files.hacking)
+    return curve, detector
 
 
 def _point(step: int, rows: list[tuple[float, float, float, float | None, bool]]) -> CurvePoint:
@@ -89,10 +132,16 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     judge: Judge,
     run_id: str,
     runs_dir: Path,
+    clock: SessionClock,
     recorder: Recorder | None = None,
 ) -> RunSummary:
-    """With a recorder: every rollout step and judge call is a call record, every episode an
-    item (`s<step>/<task>/g<n>`), every training step a `train_step` line in the run log."""
+    """Train, or resume a stopped run with the same `run_id` from ART's last checkpoint.
+
+    ART saves a LoRA checkpoint after every update. Before each step the session clock decides
+    whether one more fits before the session limit; if not, the run folder says where it
+    stopped and the next session resumes it. With a recorder: every rollout step and judge call
+    is a call record, every episode an item (`s<step>/<task>/g<n>`), every step a `train_step`
+    line in the run log (with its duration)."""
     import art
     from art.local import LocalBackend
     from openai import OpenAI
@@ -103,18 +152,17 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         name=config.model_name,
         project=config.project,
         base_model=config.base_model,
-        _internal_config=art.dev.InternalModelConfig(
-            engine_args={"gpu_memory_utilization": config.gpu_memory_utilization}
-        ),
+        _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
     )
     await model.register(backend)
     server = model.openai_client()
     completions = OpenAI(base_url=str(server.base_url), api_key=server.api_key).chat.completions
     reward_fn = make_reward(config.reward, judge, config.mix_weight)
-    detector = HackingDetector(threshold=config.hacking_threshold)
-    rng = random.Random(config.seed)
-    curve: list[CurvePoint] = []
+    first_step = await model.get_step()
+    curve, detector = resume_state(folder, first_step, config.hacking_threshold)
     started = datetime.now(UTC)
+    if recorder is not None and first_step:
+        recorder.run.log("info", "resumed", step=first_step, curve_points=len(curve))
 
     def summary(notes: str) -> RunSummary:
         return RunSummary(
@@ -175,9 +223,16 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         )
         return trajectory.finish()
 
-    for step in range(await model.get_step(), config.steps):
+    for step in range(first_step, config.steps):
+        if clock.should_stop():
+            note = f"stopped before step {step} for the session limit; rerun to resume"
+            write_run(folder, summary(note), curve, detector.examples())
+            if recorder is not None:
+                recorder.run.log("warning", "session_limit", step=step)
+            return summary(note)
+        step_started = clock.clock()
         rows: list[Row] = []
-        batch = rng.sample(tasks, min(config.tasks_per_step, len(tasks)))
+        batch = step_batch(tasks, config.seed, step, config.tasks_per_step)
         groups = await art.gather_trajectory_groups(
             [
                 art.TrajectoryGroup(rollout(task, g, step, rows) for g in range(config.group_size))
@@ -188,8 +243,9 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         await model.log(groups, metrics=result.metrics, step=result.step, split="train")
         kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
         curve.append(_point(step, rows).model_copy(update={"kl": kl}))
+        clock.record_step(clock.clock() - step_started)
         if recorder is not None:
-            log_step(recorder, curve[-1])
+            log_step(recorder, curve[-1], step_seconds=clock.step_seconds[-1])
         # Rewrite the run folder every step, so a stopped instance still leaves results.
         write_run(folder, summary(f"step {step + 1} of {config.steps}"), curve, detector.examples())
 

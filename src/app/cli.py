@@ -23,6 +23,7 @@ from app.core.pipeline import (
     EvalAgent,
     build_sft_data,
     demo,
+    gpu_eval_trained,
     gpu_grpo,
     gpu_sft,
     run_eval,
@@ -30,8 +31,8 @@ from app.core.pipeline import (
 )
 from app.core.runlog_io import provider_error
 from app.core.secret_scan import known_values, scan, tracked_files
-from app.core.train.art_grpo import ArtGRPOConfig
-from app.core.train.sft import SFTRunConfig
+from app.core.train.profiles import GPUProfile, grpo_config, sft_config
+from app.core.train.session import SessionClock
 from app.db.session import create_db_engine, init_db, session_factory
 from app.schemas.reward import RewardKind
 from app.schemas.run import EvalRole
@@ -146,61 +147,75 @@ def demo_cmd(steps: Annotated[int, typer.Option(min=1)] = 40) -> None:
     _import(settings, folders)
 
 
-def _grpo_config(
-    reward: RewardKind, base_model: str, steps: int, tasks_per_step: int, group_size: int
-) -> ArtGRPOConfig:
-    return ArtGRPOConfig(
-        reward=reward,
-        base_model=base_model,
-        steps=steps,
-        tasks_per_step=tasks_per_step,
-        group_size=group_size,
-    )
-
-
 RewardOpt = Annotated[RewardKind, typer.Option(help="Reward type")]
 BaseOpt = Annotated[str, typer.Option(help="Model to start from")]
 StepsOpt = Annotated[int, typer.Option(min=1)]
+ProfileOpt = Annotated[
+    GPUProfile, typer.Option(help="a100: one 80 GB card (bf16); kaggle-t4: 2x T4 (fp16, 4-bit)")
+]
 
 
 @app.command("grpo-plan")
 def grpo_plan(
     reward: RewardOpt = RewardKind.VERIFIABLE,
+    profile: ProfileOpt = GPUProfile.A100,
     steps: StepsOpt = 40,
     tasks_per_step: StepsOpt = 8,
     group_size: Annotated[int, typer.Option(min=2)] = 6,
+    step_seconds: Annotated[
+        float | None, typer.Option(help="A measured step time (the smoke stage prints one)")
+    ] = None,
 ) -> None:
-    """What a GPU GRPO run will do: episodes and real judge calls (works anywhere)."""
-    config = _grpo_config(reward, "gpu/results/sft/merged", steps, tasks_per_step, group_size)
+    """What a GPU GRPO run will do: config, episodes, judge calls (and hours, given a step time)."""
+    config = grpo_config(
+        profile, reward, steps=steps, tasks_per_step=tasks_per_step, group_size=group_size
+    )
     typer.echo(config.model_dump_json(indent=2))
+    if step_seconds is not None:
+        typer.echo(f"projected training time: {steps * step_seconds / 3600:.1f} h")
 
 
 @app.command("train-sft")
 def train_sft_cmd(
+    profile: ProfileOpt = GPUProfile.A100,
     base_model: BaseOpt = "Qwen/Qwen3-4B-Instruct-2507",
     data: Path = Path("gpu/results/sft/train.jsonl"),
     out: Path = Path("gpu/results/sft"),
     max_steps: Annotated[int, typer.Option(help="> 0 caps the run (smoke test)")] = -1,
 ) -> None:
-    """GPU: SFT for format with TRL + LoRA, then save the merged model."""
+    """GPU: SFT for format (LoRA), then the merged model; rerun the same command to resume."""
     settings = _settings()
-    config = SFTRunConfig(base_model=base_model, data=data, out=out, max_steps=max_steps)
+    config = sft_config(profile, base_model=base_model, data=data, out=out, max_steps=max_steps)
     merged = gpu_sft(settings, config)
-    typer.echo(f"merged model: {merged}")
+    if merged is None:
+        typer.echo("stopped before the session limit; run the same command again to resume")
+    else:
+        typer.echo(f"merged model: {merged}")
 
 
 @app.command("train-grpo")
 def train_grpo_cmd(
     reward: RewardOpt = RewardKind.VERIFIABLE,
+    profile: ProfileOpt = GPUProfile.A100,
     base_model: BaseOpt = "gpu/results/sft/merged",
     steps: StepsOpt = 40,
     tasks_per_step: StepsOpt = 8,
     group_size: Annotated[int, typer.Option(min=2)] = 6,
     judge: Annotated[JudgeChoice, typer.Option(help="fake = keyword judge")] = JudgeChoice.LLM,
+    run_id: Annotated[
+        str | None, typer.Option(help="Same id resumes a stopped run (default grpo-<reward>)")
+    ] = None,
 ) -> None:
-    """GPU: GRPO with ART on the training tasks, with the chosen reward."""
+    """GPU: GRPO with ART on the training tasks; rerun the same command to resume."""
     settings = _settings()
-    config = _grpo_config(reward, base_model, steps, tasks_per_step, group_size)
+    config = grpo_config(
+        profile,
+        reward,
+        base_model=base_model,
+        steps=steps,
+        tasks_per_step=tasks_per_step,
+        group_size=group_size,
+    )
     if judge is JudgeChoice.LLM and config.judge_calls:
         left = settings.hard_limit - budget(settings).load().calls_used
         if left < config.judge_calls:
@@ -210,10 +225,44 @@ def train_grpo_cmd(
             )
     try:
         make_judge(settings, judge)  # settings are checked before a run opens
+        summary = gpu_grpo(settings, config, judge, run_id)
     except ConfigError as exc:
         _fail(str(exc))
-    summary = gpu_grpo(settings, config, judge)
     typer.echo(f"run {summary.id}: {summary.notes}")
+
+
+@app.command("eval-trained")
+def eval_trained_cmd(
+    reward: RewardOpt = RewardKind.VERIFIABLE,
+    profile: ProfileOpt = GPUProfile.A100,
+    base_model: BaseOpt = "gpu/results/sft/merged",
+    run_id: Annotated[str | None, typer.Option(help="GRPO run (default grpo-<reward>)")] = None,
+    baseline: Annotated[bool, typer.Option(help="The untrained adapter: SFT only")] = False,
+    trials: Annotated[int, typer.Option(min=1)] = 4,
+    plan: Annotated[EvalPlan, typer.Option(help="small: 30 tasks; full: 120")] = EvalPlan.SMALL,
+) -> None:
+    """GPU: evaluate a GRPO run's newest checkpoint through ART's own server."""
+    settings = _settings()
+    config = grpo_config(profile, reward, base_model=base_model)
+    try:
+        folder = gpu_eval_trained(
+            settings,
+            config,
+            run_id or f"grpo-{reward.value}",
+            trials=trials,
+            plan=plan,
+            baseline=baseline,
+        )
+    except (BudgetExceededError, ProviderStoppedError) as exc:
+        _budget_stop(settings, exc)
+    _import(settings, [folder])
+    typer.echo(f"run folder: {folder}")
+
+
+@app.command("session-left")
+def session_left() -> None:
+    """Seconds left in this GPU session before the self-stop (ARL_SESSION_STARTED_AT)."""
+    typer.echo(f"{SessionClock.from_settings(_settings()).remaining_s():.0f}")
 
 
 @frontier.command("check")

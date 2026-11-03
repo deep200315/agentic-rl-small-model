@@ -33,11 +33,13 @@ from app.core.grpo.algo import SoftmaxTable, TableState
 from app.core.grpo.toy import ToyAgent
 from app.core.grpo.toy_trainer import ToyGRPOConfig, train_toy
 from app.core.rewards.judge import KeywordJudge
-from app.core.run_files import RUN_FILE, write_run
+from app.core.run_files import RUN_FILE, read_run, write_run
 from app.core.runlog_io import LoggedAgent, Recorder, dataset_info, frontier_prices, open_run
 from app.core.sft.data import scripted_records, write_records
+from app.core.train.art_eval import evaluate_checkpoint
 from app.core.train.art_grpo import ArtGRPOConfig
 from app.core.train.art_grpo import train_grpo as grpo_trainer
+from app.core.train.session import SessionClock
 from app.core.train.sft import SFTRunConfig
 from app.core.train.sft import train_sft as sft_trainer
 from app.schemas.reward import RewardKind
@@ -86,8 +88,12 @@ def toy_train(settings: Settings, config: ToyGRPOConfig) -> Path:
     return folder
 
 
-def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path:
-    """GPU: SFT inside a runlog run (experiment `sft`: no calls, the loss history in the log)."""
+def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path | None:
+    """GPU: SFT inside a runlog run (experiment `sft`: no calls, the loss history in the log).
+
+    Returns the merged model, or None when it stopped for the session limit (each session is
+    its own runlog run; the next one resumes from the last checkpoint).
+    """
     run_id = new_run_id("sft")
     with open_run(
         settings,
@@ -99,16 +105,35 @@ def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path:
         models={"policy": ModelRef(provider="hf", deployment=config.base_model)},
         budget_note="supervised fine-tuning: no model calls",
     ) as recorder:
-        return sft_trainer(config, run_id, runs_dir(settings), recorder)
+        clock = SessionClock.from_settings(settings)
+        return sft_trainer(config, run_id, runs_dir(settings), clock, recorder)
 
 
-def gpu_grpo(settings: Settings, config: ArtGRPOConfig, judge: JudgeChoice) -> RunSummary:
-    """GPU: GRPO with ART inside a runlog run (experiment `grpo`).
+def check_resume(folder: Path, config: ArtGRPOConfig) -> None:
+    """Refuse to resume a run folder that was started with a different training config."""
+    if not (folder / RUN_FILE).is_file():
+        return
+    before = read_run(folder).summary.config
+    now = config.model_dump(mode="json")
+    changed = sorted(k for k in now if k in before and before[k] != now[k])
+    if changed:
+        raise ConfigError(
+            f"{folder.name} was started with other {', '.join(changed)}: use a new --run-id"
+        )
 
-    The policy's rollouts run on ART's own vLLM (real, not on the ledger); judge calls go
-    through the budgeted client and are ledgered.
+
+def gpu_grpo(
+    settings: Settings, config: ArtGRPOConfig, judge: JudgeChoice, run_id: str | None = None
+) -> RunSummary:
+    """GPU: GRPO with ART; rerunning the same command (same run id) resumes a stopped run.
+
+    The run folder `<data_dir>/runs/<run_id>/` (curve, hacking examples, ART checkpoints) spans
+    sessions; each session is its own runlog run (`<run_id>-<time>`, experiment `grpo`). The
+    policy's rollouts run on ART's own vLLM (real, not on the ledger); judge calls go through
+    the budgeted client and are ledgered.
     """
-    run_id = new_run_id(f"grpo-{config.reward.value}")
+    run_id = run_id or f"grpo-{config.reward.value}"
+    check_resume(runs_dir(settings) / run_id, config)
     tasks = split_tasks(Split.TRAIN)
     models = {"policy": ModelRef(provider="art-vllm", deployment=config.model_name)}
     if judge is JudgeChoice.LLM:
@@ -117,17 +142,86 @@ def gpu_grpo(settings: Settings, config: ArtGRPOConfig, judge: JudgeChoice) -> R
         settings,
         budget(settings),
         experiment="grpo",
-        run_id=run_id,
-        config=config,
+        run_id=f"{run_id}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}",
+        config={**config.model_dump(mode="json"), "run": run_id},
         seed=config.seed,
         models=models,
         dataset=dataset_info(tasks, "kaavali-train"),
         budget_note="rollouts on ART's own vLLM are not ledgered; judge calls are",
     ) as recorder:
         grader = make_judge(settings, judge, recorder)
+        clock = SessionClock.from_settings(settings)
         return asyncio.run(
-            grpo_trainer(config, tasks, grader, run_id, runs_dir(settings), recorder)
+            grpo_trainer(config, tasks, grader, run_id, runs_dir(settings), clock, recorder)
         )
+
+
+def gpu_eval_trained(
+    settings: Settings,
+    config: ArtGRPOConfig,
+    run_id: str,
+    *,
+    trials: int,
+    plan: EvalPlan = EvalPlan.SMALL,
+    baseline: bool = False,
+) -> Path:
+    """GPU: evaluate GRPO run `run_id`'s newest checkpoint (or, with `baseline`, the untrained
+    adapter on the same base) through ART's server. An eval run folder plus a runlog run.
+
+    Cost per resolved ticket uses ARL_GPU_USD_PER_HOUR with ARL_GPU_PRICE_SOURCE when both are
+    set (on free Kaggle hours, a reference rate the owner picks); otherwise it stays unpriced.
+    """
+    tasks = eval_tasks(plan)
+    eval_id = new_run_id("eval-baseline" if baseline else "eval-trained")
+    priced = settings.gpu_usd_per_hour > 0 and bool(settings.gpu_price_source)
+    cost = (
+        CostModel(CostBasis.GPU_TIME, settings.gpu_usd_per_hour, settings.gpu_price_source)
+        if priced
+        else CostModel()
+    )
+    role = EvalRole.BASELINE if baseline else EvalRole.POLICY
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="eval",
+        run_id=eval_id,
+        config={**config.model_dump(mode="json"), "run": run_id, "baseline": baseline},
+        models={"agent": ModelRef(provider="art-vllm", deployment=config.model_name)},
+        dataset=dataset_info(tasks, f"kaavali-held-out-{plan.value}"),
+        budget_note="self-hosted model on this GPU: calls are ledgered, billed by GPU time",
+    ) as recorder:
+        episodes, wall, label, step = asyncio.run(
+            evaluate_checkpoint(
+                config,
+                runs_dir(settings) / run_id,
+                tasks,
+                trials=trials,
+                settings=settings,
+                recorder=recorder,
+                baseline=baseline,
+            )
+        )
+    result = summarize(
+        episodes,
+        run_id=eval_id,
+        role=role,
+        agent="policy",
+        model=label,
+        provenance=Provenance.REAL,
+        trials=trials,
+        wall_seconds=wall,
+        cost=cost,
+    )
+    summary = RunSummary(
+        id=eval_id,
+        kind=RunKind.EVAL,
+        provenance=Provenance.REAL,
+        created_at=datetime.now(UTC),
+        model=label,
+        trainer="",
+        config={"run": run_id, "checkpoint_step": step, "plan": plan.value, "trials": trials},
+    )
+    return write_run(runs_dir(settings) / eval_id, summary, eval_summary=result)
 
 
 def latest_toy_run(settings: Settings, reward: RewardKind) -> Path:

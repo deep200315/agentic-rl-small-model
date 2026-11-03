@@ -51,8 +51,16 @@ class Settings(BaseSettings):
     # The trained model, served with vLLM on the GPU host (gpu/serve_policy.sh).
     policy_base_url: str | None = None
     policy_model: str | None = None
-    # Rented GPU price in USD/hour, read from the vast.ai instance (`dph`), for cost per ticket.
+    # GPU price in USD/hour for cost per ticket: the vast.ai instance's real `dph`, or, for free
+    # Kaggle hours, a reference rate the owner picks (name it in gpu_price_source).
     gpu_usd_per_hour: Annotated[float, Field(ge=0)] = 0.0
+    gpu_price_source: str = ""
+    # One GPU session's wall clock (Kaggle sessions end at 12 h): the stage script exports the
+    # session's start (epoch seconds); training checkpoints every checkpoint_minutes and stops
+    # itself before session_stop_hours, leaving time to write results.
+    session_started_at: float | None = None
+    session_stop_hours: Annotated[float, Field(gt=0)] = 10.5
+    checkpoint_minutes: Annotated[float, Field(gt=0)] = 30.0
     # Optional model-played customer (default: Kaavali's scripted customer, no model calls).
     simulator_base_url: str | None = None
     simulator_model: str | None = None

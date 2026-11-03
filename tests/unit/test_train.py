@@ -10,7 +10,9 @@ from app.core.env.kaavali import Role, ScriptedAgent, load_tasks, system_prompt
 from app.core.sft.data import to_record
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, to_openai
 from app.core.train.art_grpo import ArtGRPOConfig
-from app.core.train.sft import prompt_completion_pairs
+from app.core.train.profiles import GPUProfile, grpo_config, sft_config
+from app.core.train.session import SessionClock
+from app.core.train.sft import prompt_completion_pairs, resolve_precision, step_control
 from app.schemas.reward import RewardKind
 
 
@@ -118,3 +120,44 @@ def test_grpo_config_counts_episodes_and_judge_calls(reward: RewardKind, judge_c
     assert config.episodes == 40 * 8 * 6
     assert config.judge_calls == judge_calls
     assert config.model_name == f"bank-{reward.value}"
+
+
+def test_precision_auto_picks_fp16_without_bf16_and_bf16_is_refused_on_a_t4() -> None:
+    assert resolve_precision("auto", bf16_supported=False) == "fp16"
+    assert resolve_precision("auto", bf16_supported=True) == "bf16"
+    assert resolve_precision("fp16", bf16_supported=True) == "fp16"
+    with pytest.raises(ValueError, match="no bf16"):
+        resolve_precision("bf16", bf16_supported=False)
+
+
+def test_sft_step_control_saves_on_time_and_stops_before_the_limit() -> None:
+    now = [0.0]
+    clock = SessionClock(
+        started_at=0.0, stop_after_s=3600, checkpoint_every_s=1800, clock=lambda: now[0]
+    )
+    now[0] = 600
+    assert step_control(clock, 60) == (False, False)
+    now[0] = 1800
+    assert step_control(clock, 60) == (True, False)  # 30 minutes since the start: save
+    clock.mark_saved()
+    now[0] = 3600 - 600 - 1.5 * 60 + 1  # one more 60 s step would cut into the 10-min margin
+    assert step_control(clock, 60) == (True, True)
+
+
+def test_kaggle_profile_is_fp16_4bit_and_splits_the_two_t4s_by_reward() -> None:
+    sft = sft_config(GPUProfile.KAGGLE_T4)
+    assert (sft.precision, sft.load_in_4bit) == ("fp16", True)
+    verifiable = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.VERIFIABLE)
+    assert (verifiable.gpu_mode, verifiable.load_in_4bit) == ("dedicated", True)
+    judge = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.JUDGE, steps=3)
+    assert (judge.gpu_mode, judge.max_seq_length, judge.steps) == ("shared", 4096, 3)
+
+
+def test_a100_profile_keeps_the_single_card_defaults() -> None:
+    assert sft_config(GPUProfile.A100).precision == "auto"
+    a100 = grpo_config(GPUProfile.A100, RewardKind.MIX)
+    assert (a100.gpu_mode, a100.load_in_4bit, a100.gpu_memory_utilization) == (
+        "shared",
+        False,
+        0.5,
+    )
