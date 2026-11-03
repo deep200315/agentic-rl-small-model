@@ -147,6 +147,25 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     with the tokenizer alone, before the weights load.
   - **New check:** the smoke's GPU tests now check the real chat template on real SFT records.
   - **Peak memory:** GPU 0 3,271 MiB of 15,360; GPU 1 3 MiB.
+- **Second smoke, 2026-11-03 (kernel v2, from clean clones of C `0323f62`): failed, CUDA out of memory in the first SFT step.**
+  - **Time:** 18:08–18:18 UTC, 0.165 h. The 25-min limit was not reached.
+  - **What passed:**
+    - setup, including ART's vLLM runtime, built in 241 s;
+    - preflight, 3 s;
+    - the weight copy, 7,687 MiB in 42 s;
+    - all 9 GPU tests, including Unsloth's response-only masking;
+    - loading the 4-bit base, now 4 s against 36 min in v1;
+    - the text-format SFT data, 72 conversations;
+    - runlog validation of the pulled run.
+  - **The failure:** `torch.OutOfMemoryError` in an MLP of the first forward pass, on GPU 0 with
+    14.25 GiB allocated (peak 14,831 of 15,360 MiB). GPU 1 stayed idle.
+  - **The memory timeline:** the model and data sat at about 3.4–3.7 GB, then memory jumped to
+    14.8 GB within one 2-s sample.
+  - **The batch:** 2 conversations, padding-free, about 4,960 tokens (from the 92 MiB
+    allocation, tokens × 9,728 × 2 bytes).
+  - **Likely cause:** activations kept for every layer, about 11 GB. With Unsloth's gradient
+    checkpointing working, that batch needs about 1 GB.
+  - **Not run:** GRPO and the eval, so there are no step times yet.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
