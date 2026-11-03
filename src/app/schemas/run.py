@@ -103,10 +103,17 @@ class CostBasis(StrEnum):
     NONE = "none"  # nothing priced (fakes)
 
 
+class EvalRole(StrEnum):
+    POLICY = "policy"  # the model we trained
+    FRONTIER = "frontier"  # the frontier API model it is compared with
+    BASELINE = "baseline"  # anything else (scripted agent, untrained base model)
+
+
 class EvalSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     run_id: str
+    role: EvalRole
     agent: str
     model: str
     provenance: Provenance
