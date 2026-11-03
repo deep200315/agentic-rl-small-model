@@ -1,0 +1,153 @@
+"""`arl`: the command line. Thin: it parses options and calls core/ only."""
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import uvicorn
+from pydantic import ValidationError
+
+from app.config import Settings, get_settings
+from app.core import run_service
+from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
+from app.core.eval.agents import ConfigError, CustomerChoice, budget
+from app.core.grpo.toy_trainer import ToyGRPOConfig
+from app.core.pipeline import EvalAgent, build_sft_data, demo, run_eval, toy_train
+from app.db.session import create_db_engine, init_db, session_factory
+from app.schemas.reward import RewardKind
+from app.schemas.run import EvalRole
+
+app = typer.Typer(
+    help="Small model vs frontier model: GRPO on a multi-turn support task.",
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+)
+
+
+def _settings() -> Settings:
+    try:
+        return get_settings()
+    except ValidationError as exc:
+        typer.echo(f"bad ARL_* setting: {exc.errors()[0]['loc']}: {exc.errors()[0]['msg']}")
+        raise typer.Exit(2) from exc
+
+
+def _import(settings: Settings, folders: list[Path]) -> None:
+    engine = create_db_engine(settings)
+    init_db(engine)
+    with session_factory(engine)() as session:
+        for folder in folders:
+            summary = run_service.import_run(session, folder)
+            typer.echo(f"imported {summary.id} ({summary.kind}, {summary.provenance})")
+
+
+def _fail(message: str) -> None:
+    typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
+@app.command("sft-data")
+def sft_data(
+    out: Annotated[Path, typer.Option(help="JSONL file to write")] = Path(".arl/sft/train.jsonl"),
+    per_cell: Annotated[
+        int, typer.Option(help="Most records per (intent, language); 0 keeps every one")
+    ] = 2,
+) -> None:
+    """Scripted successful conversations on the training tasks, as chat records for SFT."""
+    count = build_sft_data(out, per_cell or None)
+    typer.echo(f"wrote {count} records to {out}")
+
+
+@app.command("train-toy")
+def train_toy_cmd(
+    reward: Annotated[RewardKind, typer.Option(help="Reward type")] = RewardKind.VERIFIABLE,
+    steps: Annotated[int, typer.Option(min=1)] = 40,
+    seed: int = 0,
+    mix_weight: Annotated[float, typer.Option(min=0, max=1)] = 0.5,
+) -> None:
+    """GRPO on the toy policy in the real environment, with the fake judge (this Mac)."""
+    settings = _settings()
+    config = ToyGRPOConfig(reward=reward, steps=steps, seed=seed, mix_weight=mix_weight)
+    folder = toy_train(settings, config)
+    _import(settings, [folder])
+    typer.echo(f"run folder: {folder}")
+
+
+@app.command("eval")
+def eval_cmd(
+    agent: Annotated[EvalAgent, typer.Option(help="Agent to evaluate")] = EvalAgent.SCRIPTED,
+    trials: Annotated[int, typer.Option(min=1, help="Trials per task (pass^k up to k)")] = 4,
+    limit: Annotated[int | None, typer.Option(min=1, help="First N held-out tasks")] = None,
+    role: Annotated[EvalRole | None, typer.Option(help="Override the comparison role")] = None,
+    toy_run: Annotated[Path | None, typer.Option(help="Toy run folder (agent=toy)")] = None,
+    customer: CustomerChoice = CustomerChoice.SCRIPTED,
+) -> None:
+    """Task success, pass^k and cost per resolved ticket on the 120 held-out tasks."""
+    settings = _settings()
+    try:
+        folder = run_eval(
+            settings,
+            agent,
+            trials=trials,
+            limit=limit,
+            role=role,
+            toy_run=toy_run,
+            customer=customer,
+        )
+    except ConfigError as exc:
+        _fail(str(exc))
+    except (BudgetExceededError, ProviderStoppedError) as exc:
+        ledger = budget(settings).load()
+        _fail(
+            f"stopped: {exc}\nreal calls used: {ledger.calls_used} of ARL_HARD_LIMIT="
+            f"{settings.hard_limit}. Raise ARL_HARD_LIMIT only to a count the owner agreed."
+        )
+    _import(settings, [folder])
+    typer.echo(f"run folder: {folder}")
+
+
+@app.command("demo")
+def demo_cmd(steps: Annotated[int, typer.Option(min=1)] = 40) -> None:
+    """The whole pipeline at toy scale with fakes: SFT data, 3 toy GRPO runs, 2 evals."""
+    settings = _settings()
+    folders = demo(settings, steps=steps)
+    _import(settings, folders)
+
+
+@app.command("import")
+def import_cmd(folders: Annotated[list[Path], typer.Argument(help="Run folders")]) -> None:
+    """Load run folders (for example from the GPU host) into the database."""
+    _import(_settings(), folders)
+
+
+@app.command("runs")
+def runs_cmd() -> None:
+    """Runs in the database, newest first."""
+    settings = _settings()
+    engine = create_db_engine(settings)
+    init_db(engine)
+    with session_factory(engine)() as session:
+        for run in run_service.list_runs(session):
+            final = run.final
+            numbers = (
+                f"reward {final.mean_reward:.2f} success {final.success_rate:.2f}" if final else ""
+            )
+            reward = run.reward_kind.value if run.reward_kind else "-"
+            typer.echo(f"{run.id}  {run.kind.value:8} {reward:10} {run.provenance:4}  {numbers}")
+
+
+@app.command("budget")
+def budget_cmd() -> None:
+    """Real model calls used against ARL_HARD_LIMIT."""
+    settings = _settings()
+    ledger = budget(settings).load()
+    typer.echo(f"real calls used: {ledger.calls_used} / ARL_HARD_LIMIT={settings.hard_limit}")
+    if ledger.stopped_reason:
+        typer.echo(f"stopped: {ledger.stopped_reason}")
+
+
+@app.command("serve")
+def serve() -> None:
+    """The API (and the built dashboard, if web/dist exists) on 127.0.0.1:8008."""
+    settings = _settings()
+    uvicorn.run("app.main:create_app", factory=True, host=settings.api_host, port=settings.api_port)

@@ -54,8 +54,14 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = "src"
+# Kaavali ships no py.typed marker yet, so read its types from the sibling checkout without
+# reporting its own errors. With the published package (and a py.typed), drop both lines below.
+mypy_path = ["src", "../04-kaavali/src"]
 packages = ["app"]
+
+[[tool.mypy.overrides]]
+module = ["kaavali.*"]
+follow_imports = "silent"
 
 [[tool.mypy.overrides]]
 # GPU-only trainer libraries, installed only by gpu/setup.sh.

@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     policy_model: str | None = None
     # Rented GPU price in USD/hour, read from the vast.ai instance (`dph`), for cost per ticket.
     gpu_usd_per_hour: Annotated[float, Field(ge=0)] = 0.0
+    # Optional model-played customer (default: Kaavali's scripted customer, no model calls).
+    simulator_base_url: str | None = None
+    simulator_model: str | None = None
     # LLM judge for the judge and mix rewards (OpenAI-compatible; self-hosted by default).
     judge_base_url: str | None = None
     judge_model: str | None = None
