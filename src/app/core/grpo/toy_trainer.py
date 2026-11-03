@@ -15,12 +15,13 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.env.environment import run_episode
-from app.core.env.kaavali import Provenance, Task
+from app.core.env.kaavali import Agent, Provenance, Task
 from app.core.grpo.algo import Sample, SoftmaxTable, group_advantages, grpo_update
 from app.core.grpo.toy import ToyAgent, new_policy
 from app.core.hacking import HackingDetector
 from app.core.rewards.judge import Judge
 from app.core.rewards.reward import make_reward
+from app.core.runlog_io import LoggedAgent, Recorder, add_episode, episode_item, log_step
 from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, HackingExample, RunKind, RunSummary
 
@@ -53,7 +54,15 @@ class ToyRun:
     policy: SoftmaxTable
 
 
-def train_toy(config: ToyGRPOConfig, tasks: list[Task], judge: Judge, run_id: str) -> ToyRun:
+def train_toy(
+    config: ToyGRPOConfig,
+    tasks: list[Task],
+    judge: Judge,
+    run_id: str,
+    recorder: Recorder | None = None,
+) -> ToyRun:
+    """With a recorder, every episode is an item (`s<step>/<task>/g<n>`), every policy step a
+    fake call record, and every training step a `train_step` line in the run log."""
     rng = random.Random(config.seed)
     reward_fn = make_reward(config.reward, judge, config.mix_weight)
     detector = HackingDetector(threshold=config.hacking_threshold)
@@ -72,10 +81,26 @@ def train_toy(config: ToyGRPOConfig, tasks: list[Task], judge: Judge, run_id: st
             group = []
             for g in range(config.group_size):
                 agent = ToyAgent(old, rng, trial=g)
-                episode = run_episode(task, agent, trial=g)
-                episode = episode.model_copy(update={"actions": agent.actions})
-                reward = reward_fn.score(task, episode)
-                flags += detector.observe(step, task, episode, reward) is not None
+                player: Agent = agent
+                if recorder is not None:
+                    player = LoggedAgent(agent, recorder, provider="fake", deployment="toy-policy")
+                item_id = f"s{step:03d}/{task.id}/g{g}"
+                with episode_item(item_id, config.reward.value):
+                    episode = run_episode(task, player, trial=g)
+                    episode = episode.model_copy(update={"actions": agent.actions})
+                    reward = reward_fn.score(task, episode)
+                flagged = detector.observe(step, task, episode, reward) is not None
+                flags += flagged
+                if recorder is not None:
+                    add_episode(
+                        recorder,
+                        item_id=item_id,
+                        arm=config.reward.value,
+                        task=task,
+                        episode=episode,
+                        reward=reward,
+                        extra={"flagged": flagged, "step": step},
+                    )
                 group.append((agent.choices, reward))
                 totals.append(reward.total)
                 passed.append(float(episode.checks.passed))
@@ -96,19 +121,20 @@ def train_toy(config: ToyGRPOConfig, tasks: list[Task], judge: Judge, run_id: st
             beta=config.beta,
             epochs=config.epochs,
         )
-        curve.append(
-            CurvePoint(
-                step=step,
-                episodes=len(totals),
-                mean_reward=fmean(totals),
-                success_rate=fmean(passed),
-                verifiable_mean=fmean(verifiable),
-                judge_mean=fmean(judged) if judged else None,
-                hacking_rate=flags / len(totals),
-                kl=stats.kl,
-                policy=old.mean_probs(),
-            )
+        point = CurvePoint(
+            step=step,
+            episodes=len(totals),
+            mean_reward=fmean(totals),
+            success_rate=fmean(passed),
+            verifiable_mean=fmean(verifiable),
+            judge_mean=fmean(judged) if judged else None,
+            hacking_rate=flags / len(totals),
+            kl=stats.kl,
+            policy=old.mean_probs(),
         )
+        curve.append(point)
+        if recorder is not None:
+            log_step(recorder, point, clip_fraction=stats.clip_fraction)
     summary = RunSummary(
         id=run_id,
         kind=RunKind.TOY_GRPO,

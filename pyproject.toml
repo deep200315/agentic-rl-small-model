@@ -11,6 +11,8 @@ dependencies = [
     # Editable path dependency for now; switch to the published package (`kaavali>=0.1`)
     # once it is on PyPI (see README, "Kaavali dependency").
     "kaavali",
+    # Shared experiment logs (ENGINEERING.md §11), an editable path dependency like kaavali.
+    "runlog",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "fastapi>=0.115",
@@ -26,6 +28,7 @@ arl = "app.cli:app"
 
 [tool.uv.sources]
 kaavali = { path = "../04-kaavali", editable = true }
+runlog = { path = "../00-runlog", editable = true }
 
 [dependency-groups]
 dev = [

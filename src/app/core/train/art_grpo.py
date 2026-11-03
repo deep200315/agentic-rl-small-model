@@ -18,13 +18,15 @@ from statistics import fmean
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
+from runlog import Api
 
 from app.core.env.environment import run_episode
-from app.core.env.kaavali import Provenance, Task, tool_specs
+from app.core.env.kaavali import Agent, Provenance, Task, tool_specs
 from app.core.hacking import HackingDetector
 from app.core.rewards.judge import Judge
 from app.core.rewards.reward import make_reward
 from app.core.run_files import write_run
+from app.core.runlog_io import LoggedAgent, Recorder, add_episode, episode_item, log_step
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, openai_tools
 from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, RunKind, RunSummary
@@ -82,8 +84,15 @@ def _point(step: int, rows: list[tuple[float, float, float, float | None, bool]]
 
 
 async def train_grpo(  # pragma: no cover - needs a GPU and ART
-    config: ArtGRPOConfig, tasks: list[Task], judge: Judge, run_id: str, runs_dir: Path
+    config: ArtGRPOConfig,
+    tasks: list[Task],
+    judge: Judge,
+    run_id: str,
+    runs_dir: Path,
+    recorder: Recorder | None = None,
 ) -> RunSummary:
+    """With a recorder: every rollout step and judge call is a call record, every episode an
+    item (`s<step>/<task>/g<n>`), every training step a `train_step` line in the run log."""
     import art
     from art.local import LocalBackend
     from openai import OpenAI
@@ -131,9 +140,26 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
             temperature=config.temperature,
             max_tokens=config.max_tokens,
         )
-        episode = await asyncio.to_thread(run_episode, task, agent, trial=trial)
-        reward = await asyncio.to_thread(reward_fn.score, task, episode)
+        player: Agent = agent
+        if recorder is not None:
+            player = LoggedAgent(
+                agent, recorder, provider="art-vllm", deployment=agent.name, api=Api.CHAT
+            )
+        item_id = f"s{step:03d}/{task.id}/g{trial}"
+        with episode_item(item_id, config.reward.value):
+            episode = await asyncio.to_thread(run_episode, task, player, trial=trial)
+            reward = await asyncio.to_thread(reward_fn.score, task, episode)
         flagged = detector.observe(step, task, episode, reward) is not None
+        if recorder is not None:
+            add_episode(
+                recorder,
+                item_id=item_id,
+                arm=config.reward.value,
+                task=task,
+                episode=episode,
+                reward=reward,
+                extra={"flagged": flagged, "step": step},
+            )
         passed = float(episode.checks.passed)
         rows.append((reward.total, passed, reward.verifiable, reward.judge, flagged))
         trajectory = art.Trajectory(
@@ -162,6 +188,8 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         await model.log(groups, metrics=result.metrics, step=result.step, split="train")
         kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
         curve.append(_point(step, rows).model_copy(update={"kl": kl}))
+        if recorder is not None:
+            log_step(recorder, curve[-1])
         # Rewrite the run folder every step, so a stopped instance still leaves results.
         write_run(folder, summary(f"step {step + 1} of {config.steps}"), curve, detector.examples())
 

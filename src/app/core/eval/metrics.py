@@ -7,6 +7,7 @@ from statistics import fmean
 
 from app.core.env.environment import CustomerFactory, run_episode
 from app.core.env.kaavali import Agent, Provenance, Task, TrialResult, pass_hat_k
+from app.core.runlog_io import Recorder, add_episode, episode_item
 from app.schemas.episode import Episode
 from app.schemas.run import CostBasis, EvalRole, EvalSummary
 
@@ -101,19 +102,29 @@ def evaluate(
     *,
     trials: int,
     make_customer: CustomerFactory | None = None,
+    recorder: Recorder | None = None,
+    arm: str = "",
 ) -> tuple[list[Episode], float]:
-    """`trials` episodes of every task, each with a fresh agent and bank. Returns wall seconds."""
+    """`trials` episodes of every task, each with a fresh agent and bank. Returns wall seconds.
+
+    With a recorder, every episode is one item record (`<task id>/t<trial>`), and the calls it
+    makes are tagged with that item.
+    """
     start = time.perf_counter()
-    episodes = [
-        run_episode(
-            task,
-            make_agent(task, trial),
-            trial=trial,
-            customer=make_customer(task) if make_customer else None,
-            max_turns=MAX_CUSTOMER_TURNS,
-            max_agent_steps=MAX_AGENT_STEPS,
-        )
-        for task in tasks
-        for trial in range(trials)
-    ]
+    episodes = []
+    for task in tasks:
+        for trial in range(trials):
+            item_id = f"{task.id}/t{trial}"
+            with episode_item(item_id, arm):
+                episode = run_episode(
+                    task,
+                    make_agent(task, trial),
+                    trial=trial,
+                    customer=make_customer(task) if make_customer else None,
+                    max_turns=MAX_CUSTOMER_TURNS,
+                    max_agent_steps=MAX_AGENT_STEPS,
+                )
+            if recorder is not None:
+                add_episode(recorder, item_id=item_id, arm=arm, task=task, episode=episode)
+            episodes.append(episode)
     return episodes, time.perf_counter() - start

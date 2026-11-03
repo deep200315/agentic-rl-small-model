@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from app.config import get_settings
 from app.core.env.kaavali import LanguageMode, Message, Role
 from app.schemas.episode import Episode, TaskChecks
 
@@ -40,6 +41,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
+
+
+@pytest.fixture(autouse=True)
+def runs_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Experiment logs (runlog) of every test go to a temporary folder, never to runs/."""
+    monkeypatch.setenv("ARL_RUNS_DIR", str(tmp_path / "runlog-runs"))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

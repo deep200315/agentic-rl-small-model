@@ -1,3 +1,4 @@
+import json
 import os
 from collections import Counter
 from collections.abc import Iterator
@@ -5,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from runlog.core.validate import validate_tree
 from typer.testing import CliRunner, Result
 
 from app.cli import app
@@ -36,6 +38,7 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("ARL_DATABASE_URL", f"sqlite:///{tmp_path / 'arl.db'}")
     monkeypatch.setenv("ARL_LEDGER_PATH", str(tmp_path / "ledger.json"))
     monkeypatch.setenv("ARL_HARD_LIMIT", "0")
+    monkeypatch.setenv("ARL_RUNS_DIR", str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
     yield data
@@ -143,3 +146,31 @@ def test_demo_imports_five_runs_and_runs_lists_them(data_dir: Path) -> None:
     listed = arl_ok("runs").splitlines()
     assert {line.split()[0] for line in listed} == {line.split()[1] for line in imported}
     assert Counter(line.split()[1] for line in listed) == {"toy_grpo": 3, "eval": 2}
+
+
+def test_demo_leaves_a_valid_runlog_run_for_every_experiment(data_dir: Path) -> None:
+    arl_ok("demo", "--steps", "2")
+    root = Path(os.environ["ARL_RUNS_DIR"])
+    reports = validate_tree(root)
+    assert reports and all(r.ok for r in reports.values()), {
+        str(p): r.errors for p, r in reports.items() if not r.ok
+    }
+    by_experiment = Counter(path.parent.name for path in reports)
+    assert by_experiment == {"toy-grpo": 3, "eval": 2}
+    for run_dir in reports:
+        manifest = json.loads((run_dir / "manifest.json").read_text())
+        assert manifest["status"] == "succeeded"
+        assert manifest["budget"]["ledger_before"] == manifest["budget"]["ledger_after"] == 0
+        calls = [json.loads(line) for line in (run_dir / "calls.jsonl").read_text().splitlines()]
+        items = (run_dir / "items.jsonl").read_text().splitlines()
+        assert calls and not any(c["real"] for c in calls)  # fakes only, all recorded
+        if run_dir.parent.name == "toy-grpo":
+            assert len(items) == 2 * 8 * 4  # steps x tasks per step x group size
+            steps = [
+                line
+                for line in (run_dir / "run.log").read_text().splitlines()
+                if "train_step" in line
+            ]
+            assert len(steps) == 2
+        else:
+            assert len(items) == 30 * 4  # the small plan x 4 trials

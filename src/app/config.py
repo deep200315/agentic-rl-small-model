@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     api_port: Annotated[int, Field(gt=0, lt=65536)] = 8008
     web_port: Annotated[int, Field(gt=0, lt=65536)] = 5108
     data_dir: Path = Path(".arl")
+    # Experiment logs (runlog, ENGINEERING.md §11): raw runs here, committed copies in results/.
+    runs_dir: Path = Path("runs")
     # Real model calls allowed in total, across restarts. 0 means fakes only.
     hard_limit: Annotated[int, Field(ge=0)] = 0
     ledger_path: Path = Path(".arl/llm_ledger.json")
@@ -45,6 +47,7 @@ class Settings(BaseSettings):
     frontier_usd_per_m_prompt: Annotated[float, Field(ge=0)] = 0.0
     frontier_usd_per_m_completion: Annotated[float, Field(ge=0)] = 0.0
     frontier_price_source: str = ""
+    frontier_price_date: str = ""  # ISO date the prices were read
     # The trained model, served with vLLM on the GPU host (gpu/serve_policy.sh).
     policy_base_url: str | None = None
     policy_model: str | None = None

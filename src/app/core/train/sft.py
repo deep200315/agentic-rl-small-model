@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.env.kaavali import Provenance
 from app.core.run_files import write_run
+from app.core.runlog_io import Recorder
 from app.schemas.run import RunKind, RunSummary
 from app.schemas.sft import SFTRecord
 
@@ -59,8 +60,14 @@ def load_records(path: Path) -> list[SFTRecord]:
     return [SFTRecord.model_validate_json(line) for line in lines if line.strip()]
 
 
-def train_sft(config: SFTRunConfig, run_id: str, runs_dir: Path) -> Path:  # pragma: no cover
-    """Train, save the adapter and the merged model, write a run folder. Returns merged dir."""
+def train_sft(  # pragma: no cover - needs a GPU
+    config: SFTRunConfig, run_id: str, runs_dir: Path, recorder: Recorder | None = None
+) -> Path:
+    """Train, save the adapter and the merged model, write a run folder. Returns merged dir.
+
+    With a recorder, every entry of the trainer's log history (loss, learning rate, epoch) is a
+    `train_log` line in the run log. SFT makes no model calls, so the run has no call records.
+    """
     import torch
     import trl
     from datasets import Dataset
@@ -106,6 +113,12 @@ def train_sft(config: SFTRunConfig, run_id: str, runs_dir: Path) -> Path:  # pra
         processing_class=tokenizer,
     )
     result = trainer.train()
+    if recorder is not None:
+        for entry in trainer.state.log_history:
+            numbers: dict[str, Any] = {
+                str(k): v for k, v in entry.items() if isinstance(v, int | float)
+            }
+            recorder.run.log("info", "train_log", **numbers)
     trainer.model.save_pretrained(str(config.out / "adapter"))
     merged = config.out / "merged"
     trainer.model.merge_and_unload().save_pretrained(str(merged))

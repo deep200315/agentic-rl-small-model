@@ -1,26 +1,45 @@
 """The local pipeline steps the CLI runs: SFT data, toy GRPO runs and evaluations.
 
 Each step writes a run folder under `<data_dir>/runs/<run_id>/` in the same format as the GPU
-runs, so `arl import` (and the demo) load both the same way.
+runs, so `arl import` (and the demo) load both the same way, and a runlog run with the same id
+under `<runs_dir>/<experiment>/` with every call and episode (ENGINEERING.md §11).
 """
 
+import asyncio
 import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from pydantic import JsonValue
+from runlog import ModelRef, PriceTable
+
 from app.config import Settings
 from app.core.env.kaavali import Agent, Provenance, ScriptedAgent, Task
 from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
-from app.core.eval.agents import CustomerChoice, customer_factory, frontier_agent, policy_agent
-from app.core.eval.client import ConfigError
+from app.core.eval.agents import (
+    CustomerChoice,
+    JudgeChoice,
+    customer_factory,
+    frontier_agent,
+    make_judge,
+    policy_agent,
+)
+from app.core.eval.client import ConfigError, budget
 from app.core.eval.metrics import AgentFactory, CostModel, evaluate, summarize
 from app.core.grpo.algo import SoftmaxTable, TableState
 from app.core.grpo.toy import ToyAgent
 from app.core.grpo.toy_trainer import ToyGRPOConfig, train_toy
 from app.core.rewards.judge import KeywordJudge
 from app.core.run_files import RUN_FILE, write_run
+from app.core.runlog_io import LoggedAgent, Recorder, dataset_info, frontier_prices, open_run
 from app.core.sft.data import scripted_records, write_records
+from app.core.train.art_grpo import ArtGRPOConfig
+from app.core.train.art_grpo import train_grpo as grpo_trainer
+from app.core.train.sft import SFTRunConfig
+from app.core.train.sft import train_sft as sft_trainer
 from app.schemas.reward import RewardKind
 from app.schemas.run import CostBasis, EvalRole, RunKind, RunSummary
 
@@ -49,10 +68,66 @@ def build_sft_data(path: Path, per_cell: int | None) -> int:
 
 def toy_train(settings: Settings, config: ToyGRPOConfig) -> Path:
     run_id = new_run_id(f"toy-{config.reward.value}")
-    run = train_toy(config, split_tasks(Split.TRAIN), KeywordJudge(), run_id)
+    tasks = split_tasks(Split.TRAIN)
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="toy-grpo",
+        run_id=run_id,
+        config=config,
+        seed=config.seed,
+        models={"policy": ModelRef(provider="fake", deployment="toy-policy")},
+        dataset=dataset_info(tasks, "kaavali-train"),
+        budget_note="toy policy and keyword judge: no real calls",
+    ) as recorder:
+        run = train_toy(config, tasks, KeywordJudge(), run_id, recorder=recorder)
     folder = write_run(runs_dir(settings) / run_id, run.summary, run.curve, run.hacking)
     (folder / POLICY_FILE).write_text(run.policy.dump().model_dump_json(indent=2))
     return folder
+
+
+def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path:
+    """GPU: SFT inside a runlog run (experiment `sft`: no calls, the loss history in the log)."""
+    run_id = new_run_id("sft")
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="sft",
+        run_id=run_id,
+        config=config,
+        seed=config.seed,
+        models={"policy": ModelRef(provider="hf", deployment=config.base_model)},
+        budget_note="supervised fine-tuning: no model calls",
+    ) as recorder:
+        return sft_trainer(config, run_id, runs_dir(settings), recorder)
+
+
+def gpu_grpo(settings: Settings, config: ArtGRPOConfig, judge: JudgeChoice) -> RunSummary:
+    """GPU: GRPO with ART inside a runlog run (experiment `grpo`).
+
+    The policy's rollouts run on ART's own vLLM (real, not on the ledger); judge calls go
+    through the budgeted client and are ledgered.
+    """
+    run_id = new_run_id(f"grpo-{config.reward.value}")
+    tasks = split_tasks(Split.TRAIN)
+    models = {"policy": ModelRef(provider="art-vllm", deployment=config.model_name)}
+    if judge is JudgeChoice.LLM:
+        models["judge"] = ModelRef(provider="vllm", deployment=str(settings.judge_model))
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="grpo",
+        run_id=run_id,
+        config=config,
+        seed=config.seed,
+        models=models,
+        dataset=dataset_info(tasks, "kaavali-train"),
+        budget_note="rollouts on ART's own vLLM are not ledgered; judge calls are",
+    ) as recorder:
+        grader = make_judge(settings, judge, recorder)
+        return asyncio.run(
+            grpo_trainer(config, tasks, grader, run_id, runs_dir(settings), recorder)
+        )
 
 
 def latest_toy_run(settings: Settings, reward: RewardKind) -> Path:
@@ -66,20 +141,110 @@ def latest_toy_run(settings: Settings, reward: RewardKind) -> Path:
     return folders[0]
 
 
-def _scripted(gullibility: float, noise: float) -> AgentFactory:
-    def make(task: Task, trial: int) -> Agent:
-        return ScriptedAgent(gullibility=gullibility, noise=noise, trial=trial)
+@dataclass(frozen=True)
+class _EvalSpec:
+    """What an evaluation needs to know about its agent before the run opens."""
+
+    make: Callable[[Recorder], AgentFactory]
+    model: str
+    role: EvalRole
+    provenance: Provenance
+    provider: str
+    deployment: str
+    cost: CostModel
+    prices: PriceTable | None = None
+
+
+def _in_process(
+    build: Callable[[Task, int], Agent], deployment: str
+) -> Callable[[Recorder], AgentFactory]:
+    """Wrap an in-process (fake) agent so each of its steps is a call record."""
+
+    def make(recorder: Recorder) -> AgentFactory:
+        def factory(task: Task, trial: int) -> Agent:
+            return LoggedAgent(build(task, trial), recorder, provider="fake", deployment=deployment)
+
+        return factory
 
     return make
 
 
-def _toy(folder: Path) -> AgentFactory:
-    table = SoftmaxTable.load(TableState.model_validate_json((folder / POLICY_FILE).read_text()))
+def _eval_spec(
+    settings: Settings,
+    agent: EvalAgent,
+    *,
+    toy_run: Path | None,
+    gullibility: float,
+    noise: float,
+) -> _EvalSpec:
+    """Check the settings for `agent` (raising ConfigError) before anything is recorded."""
+    if agent is EvalAgent.SCRIPTED:
+        model = f"kaavali scripted agent (gullibility {gullibility}, noise {noise})"
+        return _EvalSpec(
+            make=_in_process(
+                lambda t, k: ScriptedAgent(gullibility=gullibility, noise=noise, trial=k),
+                "kaavali-scripted-agent",
+            ),
+            model=model,
+            role=EvalRole.BASELINE,
+            provenance=Provenance.FAKE,
+            provider="fake",
+            deployment="kaavali-scripted-agent",
+            cost=CostModel(),
+        )
+    if agent is EvalAgent.TOY:
+        folder = toy_run or latest_toy_run(settings, RewardKind.VERIFIABLE)
+        state = TableState.model_validate_json((folder / POLICY_FILE).read_text())
+        table = SoftmaxTable.load(state)
+        return _EvalSpec(
+            make=_in_process(lambda t, k: ToyAgent(table, rng=None, trial=k), "toy-policy"),
+            model=f"toy policy from {folder.name}",
+            role=EvalRole.POLICY,
+            provenance=Provenance.FAKE,
+            provider="fake",
+            deployment="toy-policy",
+            cost=CostModel(),
+        )
+    if agent is EvalAgent.POLICY:
+        if settings.gpu_usd_per_hour <= 0:
+            raise ConfigError("set ARL_GPU_USD_PER_HOUR to the GPU instance's real dph first")
+        name = policy_agent(settings).name
 
-    def make(task: Task, trial: int) -> Agent:
-        return ToyAgent(table, rng=None, trial=trial)
+        def make_policy(recorder: Recorder) -> AgentFactory:
+            real = policy_agent(settings, recorder)
+            return lambda t, k: real
 
-    return make
+        return _EvalSpec(
+            make=make_policy,
+            model=name,
+            role=EvalRole.POLICY,
+            provenance=Provenance.REAL,
+            provider="vllm",
+            deployment=str(settings.policy_model),
+            cost=CostModel(CostBasis.GPU_TIME, settings.gpu_usd_per_hour, "vast.ai dph"),
+        )
+    checked = frontier_agent(settings)
+    if not settings.frontier_price_source or not settings.frontier_usd_per_m_completion:
+        raise ConfigError(
+            "set ARL_FRONTIER_USD_PER_M_PROMPT / _COMPLETION and ARL_FRONTIER_PRICE_SOURCE "
+            "from the provider's price page first"
+        )
+
+    def make_frontier(recorder: Recorder) -> AgentFactory:
+        real = frontier_agent(settings, recorder)
+        return lambda t, k: real
+
+    deployment = checked.client.endpoint.model
+    return _EvalSpec(
+        make=make_frontier,
+        model=checked.name,
+        role=EvalRole.FRONTIER,
+        provenance=Provenance.REAL,
+        provider="azure" if settings.frontier_deployment else "openai-compatible",
+        deployment=deployment,
+        cost=CostModel(CostBasis.API_TOKENS, source=settings.frontier_price_source),
+        prices=frontier_prices(settings, deployment),
+    )
 
 
 def run_eval(
@@ -95,65 +260,58 @@ def run_eval(
     gullibility: float = 0.5,
     noise: float = 0.1,
 ) -> Path:
-    """Evaluate one agent on the plan's held-out tasks and write an eval run folder."""
+    """Evaluate one agent on the plan's held-out tasks: an eval run folder plus a runlog run."""
     tasks = eval_tasks(plan)[:limit]
-    cost = CostModel()
-    provenance = Provenance.FAKE
-    if agent is EvalAgent.SCRIPTED:
-        make = _scripted(gullibility, noise)
-        model = f"kaavali scripted agent (gullibility {gullibility}, noise {noise})"
-        default_role = EvalRole.BASELINE
-    elif agent is EvalAgent.TOY:
-        folder = toy_run or latest_toy_run(settings, RewardKind.VERIFIABLE)
-        make = _toy(folder)
-        model = f"toy policy from {folder.name}"
-        default_role = EvalRole.POLICY
-    elif agent is EvalAgent.POLICY:
-        if settings.gpu_usd_per_hour <= 0:
-            raise ConfigError("set ARL_GPU_USD_PER_HOUR to the GPU instance's real dph first")
-        real = policy_agent(settings)
-        make, model, default_role = (lambda t, k: real), real.name, EvalRole.POLICY
-        cost = CostModel(CostBasis.GPU_TIME, settings.gpu_usd_per_hour, "vast.ai dph")
-        provenance = Provenance.REAL
-    else:
-        real = frontier_agent(settings)
-        if not settings.frontier_price_source or not settings.frontier_usd_per_m_completion:
-            raise ConfigError(
-                "set ARL_FRONTIER_USD_PER_M_PROMPT / _COMPLETION and ARL_FRONTIER_PRICE_SOURCE "
-                "from the provider's price page first"
-            )
-        make, model, default_role = (lambda t, k: real), real.name, EvalRole.FRONTIER
-        cost = CostModel(CostBasis.API_TOKENS, source=settings.frontier_price_source)
-        provenance = Provenance.REAL
-    episodes, wall = evaluate(
-        tasks, make, trials=trials, make_customer=customer_factory(settings, customer)
-    )
+    spec = _eval_spec(settings, agent, toy_run=toy_run, gullibility=gullibility, noise=noise)
     run_id = new_run_id(f"eval-{agent.value}")
+    config: dict[str, JsonValue] = {
+        "agent": agent.value,
+        "model": spec.model,
+        "plan": plan.value,
+        "trials": trials,
+        "tasks": len(tasks),
+        "customer": customer.value,
+        "role": (role or spec.role).value,
+    }
+    models = {"agent": ModelRef(provider=spec.provider, deployment=spec.deployment)}
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="eval",
+        run_id=run_id,
+        config=config,
+        models=models,
+        dataset=dataset_info(tasks, f"kaavali-held-out-{plan.value}"),
+        prices=spec.prices,
+        budget_note=None if spec.provenance is Provenance.REAL else "fake agent: no real calls",
+    ) as recorder:
+        episodes, wall = evaluate(
+            tasks,
+            spec.make(recorder),
+            trials=trials,
+            make_customer=customer_factory(settings, customer, recorder),
+            recorder=recorder,
+            arm=spec.model,
+        )
     result = summarize(
         episodes,
         run_id=run_id,
-        role=role or default_role,
+        role=role or spec.role,
         agent=agent.value,
-        model=model,
-        provenance=provenance,
+        model=spec.model,
+        provenance=spec.provenance,
         trials=trials,
         wall_seconds=wall,
-        cost=cost,
+        cost=spec.cost,
     )
     summary = RunSummary(
         id=run_id,
         kind=RunKind.EVAL,
-        provenance=provenance,
+        provenance=spec.provenance,
         created_at=datetime.now(UTC),
-        model=model,
+        model=spec.model,
         trainer="",
-        config={
-            "agent": agent.value,
-            "plan": plan.value,
-            "trials": trials,
-            "tasks": len(tasks),
-            "customer": customer.value,
-        },
+        config=config,
     )
     folder = write_run(runs_dir(settings) / run_id, summary, eval_summary=result)
     lines = "".join(e.model_dump_json() + "\n" for e in episodes)

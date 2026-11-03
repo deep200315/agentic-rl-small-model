@@ -15,7 +15,8 @@ import pytest
 
 from app.config import AzureDeployment, Settings
 from app.core.eval.client import budget
-from app.core.eval.frontier import SmokeResult, error_detail, smoke
+from app.core.eval.frontier import SmokeResult, smoke
+from app.core.runlog_io import provider_error
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "azure"
 HOST = "https://REDACTED.openai.azure.com/openai/v1"
@@ -71,6 +72,7 @@ def test_chat_request_and_reply_match_call_1_gpt4o(
         model="gpt-4o",
         task_id="bank-008-en",
         tool_calls=["verify_customer"],
+        tool_call_arguments=['{"customer_id": "C010", "dob": "1961-05-07", "phone_last4": "4481"}'],
         verify_call_correct=True,
         reply_text="",
         prompt_tokens=1314,
@@ -118,7 +120,7 @@ def test_a_400_from_azure_is_counted_reported_verbatim_and_does_not_stop_the_bud
     replay(monkeypatch, reply, status=400)
     with pytest.raises(httpx.HTTPStatusError) as raised:
         smoke(settings, AzureDeployment.GPT4O)
-    assert error_detail(raised.value.response) == detail
+    assert provider_error(raised.value.response) == detail
     ledger = budget(settings).load()
     assert ledger.calls_used == 1 and ledger.entries[0].status == 400
     assert ledger.stopped_reason is None  # only 401, 403 and 429 stop all further calls

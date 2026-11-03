@@ -1,6 +1,5 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
-import asyncio
 from pathlib import Path
 from typing import Annotated
 
@@ -12,23 +11,24 @@ from pydantic import ValidationError
 from app.config import AzureDeployment, Settings, get_settings
 from app.core import run_service
 from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
-from app.core.env.split import EvalPlan, Split, split_tasks
+from app.core.env.split import EvalPlan
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
 from app.core.eval.client import ConfigError, budget
-from app.core.eval.frontier import call_plan, check_targets, error_detail, smoke
+from app.core.eval.frontier import call_plan, check_targets, recorded_smoke
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
     EvalAgent,
     build_sft_data,
     demo,
-    new_run_id,
+    gpu_grpo,
+    gpu_sft,
     run_eval,
-    runs_dir,
     toy_train,
 )
+from app.core.runlog_io import provider_error
 from app.core.secret_scan import known_values, scan, tracked_files
-from app.core.train.art_grpo import ArtGRPOConfig, train_grpo
-from app.core.train.sft import SFTRunConfig, train_sft
+from app.core.train.art_grpo import ArtGRPOConfig
+from app.core.train.sft import SFTRunConfig
 from app.db.session import create_db_engine, init_db, session_factory
 from app.schemas.reward import RewardKind
 from app.schemas.run import EvalRole
@@ -182,7 +182,7 @@ def train_sft_cmd(
     """GPU: SFT for format with TRL + LoRA, then save the merged model."""
     settings = _settings()
     config = SFTRunConfig(base_model=base_model, data=data, out=out, max_steps=max_steps)
-    merged = train_sft(config, new_run_id("sft"), runs_dir(settings))
+    merged = gpu_sft(settings, config)
     typer.echo(f"merged model: {merged}")
 
 
@@ -206,12 +206,10 @@ def train_grpo_cmd(
                 f"under ARL_HARD_LIMIT={settings.hard_limit}. Raise it only to an agreed count."
             )
     try:
-        grader = make_judge(settings, judge)
+        make_judge(settings, judge)  # settings are checked before a run opens
     except ConfigError as exc:
         _fail(str(exc))
-    run_id = new_run_id(f"grpo-{reward.value}")
-    tasks = split_tasks(Split.TRAIN)
-    summary = asyncio.run(train_grpo(config, tasks, grader, run_id, runs_dir(settings)))
+    summary = gpu_grpo(settings, config, judge)
     typer.echo(f"run {summary.id}: {summary.notes}")
 
 
@@ -247,13 +245,13 @@ def frontier_smoke(
     """Exactly ONE real call: auth, and whether the model calls verify_customer correctly."""
     settings = _settings()
     try:
-        result = smoke(settings, deployment)
+        result, run_dir = recorded_smoke(settings, deployment)
     except ConfigError as exc:
         _fail(str(exc))
     except (BudgetExceededError, ProviderStoppedError) as exc:
         _budget_stop(settings, exc)
     except httpx.HTTPStatusError as exc:
-        detail = error_detail(exc.response)
+        detail = provider_error(exc.response)
         out = settings.data_dir / "frontier" / f"smoke-{deployment.value}-error.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(f"HTTP {exc.response.status_code} {detail}\n", encoding="utf-8")
@@ -269,7 +267,7 @@ def frontier_smoke(
         f"verify_customer correct: {result.verify_call_correct}, "
         f"tokens {result.prompt_tokens} in / {result.completion_tokens} out "
         f"(cached {result.cached_tokens}, reasoning {result.reasoning_tokens}), "
-        f"{result.latency_ms:.0f} ms. Saved {out}"
+        f"{result.latency_ms:.0f} ms. Saved {out}; experiment log {run_dir}"
     )
 
 

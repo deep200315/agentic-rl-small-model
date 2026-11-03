@@ -12,19 +12,20 @@ keys stay `SecretStr` and are never printed, logged or written. Three tools, fro
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from runlog import SCHEMA_VERSION, ItemRecord, ModelRef, Tokens, ToolCall
 
 from app.config import AzureDeployment, Settings
 from app.core.env.environment import run_episode
 from app.core.env.kaavali import (
     NO_RAILS,
     AgentReply,
-    ChatClient,
+    BudgetExceededError,
     Endpoint,
     Message,
     OpenAICompatAgent,
@@ -40,41 +41,17 @@ from app.core.env.kaavali import (
     tool_specs,
 )
 from app.core.env.split import EvalPlan, eval_tasks
-from app.core.eval.client import ConfigError, budget
+from app.core.eval.azure_env import VARIABLES, AzureEnv
+from app.core.eval.client import ConfigError, budget, chat_client
 from app.core.eval.metrics import MAX_AGENT_STEPS, MAX_CUSTOMER_TURNS
-
-# (base URL, API key, deployment) variable names per deployment, as in ENGINEERING.md §6.
-VARIABLES = {
-    AzureDeployment.DEEPSEEK: (
-        "AZURE_DEEPSEEK_BASE_URL",
-        "AZURE_DEEPSEEK_API_KEY",
-        "AZURE_DEEPSEEK_DEPLOYMENT",
-    ),
-    AzureDeployment.GPT4O: (
-        "AZURE_GPT4O_BASE_URL",
-        "AZURE_GPT4O_API_KEY",
-        "AZURE_GPT4O_DEPLOYMENT",
-    ),
-    AzureDeployment.LUNA: ("AZURE_GPT6_BASE_URL", "AZURE_GPT6_API_KEY", "AZURE_LUNA_DEPLOYMENT"),
-    AzureDeployment.SOL: ("AZURE_GPT6_BASE_URL", "AZURE_GPT6_API_KEY", "AZURE_SOL_DEPLOYMENT"),
-}
-
-
-class AzureEnv(BaseSettings):
-    """The variables of `.env.azure`. Unknown variables in the file are ignored."""
-
-    model_config = SettingsConfigDict(extra="ignore", frozen=True)
-
-    azure_deepseek_base_url: str | None = None
-    azure_deepseek_api_key: SecretStr | None = None
-    azure_deepseek_deployment: str | None = None
-    azure_gpt4o_base_url: str | None = None
-    azure_gpt4o_api_key: SecretStr | None = None
-    azure_gpt4o_deployment: str | None = None
-    azure_gpt6_base_url: str | None = None
-    azure_gpt6_api_key: SecretStr | None = None
-    azure_luna_deployment: str | None = None
-    azure_sol_deployment: str | None = None
+from app.core.runlog_io import (
+    Recorder,
+    dataset_info,
+    episode_item,
+    frontier_prices,
+    open_run,
+    provider_error,
+)
 
 
 @dataclass(frozen=True)
@@ -120,8 +97,11 @@ def label(endpoint: Endpoint) -> str:
     return f"{endpoint.model}, reasoning {endpoint.reasoning_effort or 'default'} (Responses API)"
 
 
-def chat_agent(endpoint: Endpoint, settings: Settings) -> OpenAICompatAgent:
-    return OpenAICompatAgent(ChatClient(endpoint, budget(settings)), label(endpoint))
+def chat_agent(
+    endpoint: Endpoint, settings: Settings, recorder: Recorder | None = None
+) -> OpenAICompatAgent:
+    client = chat_client(endpoint, settings, recorder, provider="azure")
+    return OpenAICompatAgent(client, label(endpoint))
 
 
 def azure_endpoint(settings: Settings, deployment: AzureDeployment) -> Endpoint:
@@ -242,6 +222,7 @@ class SmokeResult(BaseModel):
     model: str
     task_id: str
     tool_calls: list[str]
+    tool_call_arguments: list[str]  # JSON, one per tool call
     verify_call_correct: bool
     reply_text: str
     prompt_tokens: int
@@ -268,10 +249,12 @@ def smoke_conversation() -> tuple[Task, list[Message]]:
     return task, [*session.messages, Message(role=Role.USER, content=details)]
 
 
-def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
+def smoke(
+    settings: Settings, deployment: AzureDeployment, recorder: Recorder | None = None
+) -> SmokeResult:
     """Exactly one real call through the budgeted client (needs ARL_HARD_LIMIT room for it)."""
     task, messages = smoke_conversation()
-    agent = chat_agent(azure_endpoint(settings, deployment), settings)
+    agent = chat_agent(azure_endpoint(settings, deployment), settings, recorder)
     reply = agent.respond(messages, tool_specs())
     expected = task.expected_actions[0]
     calls = reply.message.tool_calls
@@ -280,6 +263,7 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
         model=agent.name,
         task_id=task.id,
         tool_calls=[c.name for c in calls],
+        tool_call_arguments=[json.dumps(c.arguments) for c in calls],
         verify_call_correct=bool(calls)
         and calls[0].name == expected.name
         and calls[0].arguments == expected.arguments,
@@ -293,14 +277,69 @@ def smoke(settings: Settings, deployment: AzureDeployment) -> SmokeResult:
     )
 
 
-def error_detail(response: httpx.Response) -> str:
-    """The provider's error code and message (OpenAI/Azure `{"error": {...}}`), shortened.
+def smoke_item(task: Task, arm: str, result: SmokeResult | None, error: str | None) -> ItemRecord:
+    """The smoke conversation as one item record: the expected call, and what came back."""
+    expected = task.expected_actions[0]
+    calls = zip(result.tool_calls, result.tool_call_arguments, strict=True) if result else ()
+    return ItemRecord(
+        schema_version=SCHEMA_VERSION,
+        item_id=task.id,
+        arm=arm,
+        input=task.opening,
+        reference=json.dumps(expected.model_dump(mode="json")),
+        output=result.reply_text if result else None,
+        tool_calls=[ToolCall(name=n, arguments=a) for n, a in calls],
+        metrics={"verify_call_correct": bool(result and result.verify_call_correct)},
+        n_calls=1,
+        tokens=Tokens(
+            input=result.prompt_tokens,
+            cached_input=result.cached_tokens,
+            output=result.completion_tokens,
+            reasoning=result.reasoning_tokens,
+        )
+        if result
+        else Tokens(),
+        latency_ms=round(result.latency_ms, 3) if result else None,
+        error=error,
+    )
 
-    Error bodies carry no credentials; the request's key is never part of them.
+
+def recorded_smoke(settings: Settings, deployment: AzureDeployment) -> tuple[SmokeResult, Path]:
+    """`smoke` inside a runlog run (experiment `frontier-smoke`): one call, one item.
+
+    A failed call still leaves a valid run (status failed) with its call and item records.
     """
-    try:
-        error = response.json().get("error") or {}
-        detail = f"{error.get('code') or error.get('type') or '?'}: {error.get('message', '')}"
-    except (ValueError, AttributeError):
-        detail = response.text
-    return " ".join(detail.split())[:400]
+    endpoint = azure_endpoint(settings, deployment)  # settings are checked before a run opens
+    ledger = budget(settings)
+    used = ledger.load().calls_used
+    if used >= settings.hard_limit:
+        raise BudgetExceededError(f"HARD_LIMIT reached: {used}/{settings.hard_limit}")
+    arm = label(endpoint)
+    task, _ = smoke_conversation()
+    run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-frontier-smoke-{deployment.value}"
+    config = {
+        "deployment": deployment.value,
+        **endpoint.model_dump(mode="json", exclude={"api_key", "base_url"}),
+    }
+    with open_run(
+        settings,
+        ledger,
+        experiment="frontier-smoke",
+        run_id=run_id,
+        config=config,
+        models={"agent": ModelRef(provider="azure", deployment=endpoint.model)},
+        dataset=dataset_info([task], "kaavali-smoke-conversation"),
+        prices=frontier_prices(settings, endpoint.model),
+    ) as recorder:
+        with episode_item(task.id, arm):
+            try:
+                result = smoke(settings, deployment, recorder)
+            except httpx.HTTPStatusError as exc:
+                error = f"HTTP {exc.response.status_code} {provider_error(exc.response)}"
+                recorder.run.add_item(smoke_item(task, arm, None, error))
+                raise
+            except Exception as exc:
+                recorder.run.add_item(smoke_item(task, arm, None, type(exc).__name__))
+                raise
+        recorder.run.add_item(smoke_item(task, arm, result, None))
+    return result, recorder.run.dir
