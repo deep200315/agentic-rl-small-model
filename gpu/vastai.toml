@@ -14,7 +14,7 @@ remote_dir = "/workspace/04-kaavali"
 
 [[stage]]
 name = "smoke"
-description = "5 SFT steps and 2 tiny GRPO steps: checks the ART/TRL install before a long run"
+description = "5 SFT steps, then 2 tiny GRPO steps with the Qwen3-8B judge up: checks the install and GPU memory"
 gpu_names = ["H100_SXM", "A100_SXM4"]
 num_gpus = 1
 min_gpu_ram_gb = 80
@@ -26,6 +26,7 @@ run = "bash gpu/stage.sh smoke"
 results = ["gpu/results"]
 max_hours = 1.5
 extra_query = ["reliability>0.98", "verified=true"]
+# Makes 8 real judge calls (self-hosted): ARL_HARD_LIMIT >= 8 at launch.
 
 [[stage]]
 name = "all"
