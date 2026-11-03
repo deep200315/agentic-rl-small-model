@@ -229,10 +229,12 @@ Smoke results (4 real calls, 2026-11-03; the owner allowed 5):
     /v1/responses or set reasoning_effort to 'none'."
   - With `reasoning_effort: "none"` (`unsupported_value`): "'reasoning_effort' does not support
     'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'."
-- So sol needs the Responses API, which Kaavali's client does not speak. `arl` refuses sol before
-  sending anything.
-- **gpt-6-luna** is untested. It is sent with `reasoning_effort: "none"`, and its results say
-  "reasoning off".
+- So gpt-6.1-sol and gpt-6-luna now go through the Responses API, which Kaavali added in
+  `064e24b`:
+  - The request goes to `/openai/v1/responses` with reasoning at the deployment's default effort.
+  - The output limit is at least 4,096 tokens, because it includes the hidden reasoning.
+  - Results are labelled "(Responses API, reasoning on)".
+  - Not yet confirmed against Azure: the next smoke call is the check.
 
 The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
 

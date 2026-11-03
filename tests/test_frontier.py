@@ -13,7 +13,6 @@ from app.cli import app
 from app.config import AzureDeployment, Settings, get_settings
 from app.core.env.split import EvalPlan
 from app.core.eval.agents import frontier_agent
-from app.core.eval.client import ConfigError
 from app.core.eval.frontier import call_plan, check_targets, smoke_conversation
 
 FAKE_KEY = "fake-key-never-printed-0123456789"
@@ -51,6 +50,13 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     def post(url: str, **kwargs: Any) -> httpx.Response:
         sent.append({"url": url, **kwargs})
+        if url.endswith("/responses"):  # the Responses API shape (gpt-6 deployments)
+            reasoning = {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "x"}
+            call = {"type": "function_call", "call_id": "c1", "name": "verify_customer"}
+            output = [reasoning, {**call, "arguments": arguments}]
+            usage = {"input_tokens": 2000, "output_tokens": 300}
+            response = {"status": "completed", "output": output, "usage": usage}
+            return httpx.Response(200, json=response, request=httpx.Request("POST", url))
         function = {"name": "verify_customer", "arguments": arguments}
         call = {"id": "c1", "type": "function", "function": function}
         body = {
@@ -129,36 +135,36 @@ def test_smoke_makes_exactly_one_call_and_saves_no_key(
 def test_frontier_deployment_setting_points_eval_at_the_azure_deployment(azure_file: Path) -> None:
     settings = Settings(frontier_deployment=AzureDeployment.GPT4O, azure_env_file=azure_file)
     agent = frontier_agent(settings)
-    assert agent.name == "gpt-4o" and agent.client.endpoint.model == "gpt-4o"
+    assert agent.name == "gpt-4o" and agent.client.endpoint.api == "chat"
+    sol = frontier_agent(settings.model_copy(update={"frontier_deployment": AzureDeployment.SOL}))
+    assert sol.client.endpoint.model == "gpt-6.1-sol" and sol.client.endpoint.api == "responses"
 
 
-def test_luna_is_called_as_a_reasoning_deployment_with_reasoning_off(
-    azure_file: Path, posts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("deployment", "model"), [("sol", "gpt-6.1-sol"), ("luna", "gpt-6-luna")])
+def test_gpt6_deployments_go_through_the_responses_api_with_reasoning_on(
+    azure_file: Path,
+    posts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: str,
+    model: str,
 ) -> None:
     azure_file.write_text(ENV_FILE + "AZURE_LUNA_DEPLOYMENT=gpt-6-luna\n", encoding="utf-8")
     monkeypatch.setenv("ARL_HARD_LIMIT", "1")
     get_settings.cache_clear()
-    result = run("frontier", "smoke", "luna")
+    result = run("frontier", "smoke", deployment)
     assert result.exit_code == 0, result.output
+    assert len(posts) == 1 and posts[0]["url"].endswith("/responses")
     body = posts[0]["json"]
-    assert body["model"] == "gpt-6-luna" and body["max_completion_tokens"] == 512
-    assert body["reasoning_effort"] == "none"  # tools are refused while reasoning is on
-    assert "max_tokens" not in body and "temperature" not in body
-    saved = json.loads((azure_file.parent / "data" / "frontier" / "smoke-luna.json").read_text())
-    assert saved["model"] == "gpt-6-luna (reasoning off)"
-
-
-def test_sol_is_refused_before_any_call(
-    azure_file: Path, posts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("ARL_HARD_LIMIT", "1")
-    get_settings.cache_clear()
-    result = run("frontier", "smoke", "sol")
-    assert result.exit_code == 1 and "needs the Responses API" in result.output
-    assert posts == []
-    settings = Settings(frontier_deployment=AzureDeployment.SOL, azure_env_file=azure_file)
-    with pytest.raises(ConfigError, match="Responses API"):
-        frontier_agent(settings)
+    assert body["model"] == model and body["max_output_tokens"] == 4096
+    assert "temperature" not in body and "max_tokens" not in body
+    assert "reasoning" not in body  # the deployment's default effort; sol rejects "none"
+    assert {t["name"] for t in body["tools"]} >= {"verify_customer", "block_card"}
+    assert posts[0]["headers"]["api-key"] == FAKE_KEY
+    saved = json.loads(
+        (azure_file.parent / "data" / "frontier" / f"smoke-{deployment}.json").read_text()
+    )
+    assert saved["model"] == f"{model} (Responses API, reasoning on)"
+    assert saved["verify_call_correct"] is True and saved["prompt_tokens"] == 2000
 
 
 def test_a_rejected_smoke_call_reports_the_providers_error_message(
