@@ -106,7 +106,7 @@ def test_eval_toy_without_a_toy_run_says_to_train_first(data_dir: Path) -> None:
     [
         ({}, "or ARL_FRONTIER_BASE_URL and ARL_FRONTIER_MODEL first"),
         (FRONTIER_PRICES, "or ARL_FRONTIER_BASE_URL and ARL_FRONTIER_MODEL first"),
-        (FRONTIER_ENDPOINT, "ARL_FRONTIER_PRICE_SOURCE"),
+        (FRONTIER_ENDPOINT, "stopped: the call budget is used up"),  # unpriced, but runs
     ],
     ids=["nothing-set", "prices-only", "endpoint-only"],
 )

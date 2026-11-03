@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from importlib.metadata import version
 from itertools import count
-from threading import Lock
+from threading import Lock, local
 from typing import Any
 
 import httpx
@@ -105,6 +105,7 @@ class Recorder:
         error: BaseException | None = None,
         error_message: str | None = None,
         ledger_seq: int | None = None,
+        request_id: str | None = None,
     ) -> str:
         tokens = tokens_of(usage)
         cost, cost_null_reason = cost_usd(tokens, self.price(deployment))
@@ -121,6 +122,7 @@ class Recorder:
                 deployment=deployment,
                 api=api,
                 real=real,
+                request_id=request_id,
                 started_at=started_at,
                 latency_ms=round(latency_ms, 3),
                 http_status=http_status,
@@ -159,8 +161,30 @@ def provider_error(response: httpx.Response) -> str:
     return " ".join(detail.split())[:400]
 
 
+class _RequestIdCatcher:
+    """Passes Kaavali's per-call handle through, keeping the provider's request id."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.request_id: str | None = None
+
+    def set_http_status(self, code: int) -> None:
+        self.inner.set_http_status(code)
+
+    def set_usage(self, usage: Usage) -> None:
+        self.inner.set_usage(usage)
+
+    def set_request_id(self, request_id: str) -> None:
+        self.request_id = request_id
+        self.inner.set_request_id(request_id)
+
+
 class LoggedChatClient(ChatClient):
-    """Kaavali's budgeted client, with one call record per `chat` (see the module docstring)."""
+    """Kaavali's budgeted client, with one call record per `chat` (see the module docstring).
+
+    The request id comes from the handle Kaavali's client gives its private `_send` (it reads
+    `x-request-id` / `apim-request-id`); the facade does not expose it any other way yet.
+    """
 
     def __init__(
         self, endpoint: Endpoint, budget: CallBudget, recorder: Recorder, *, provider: str
@@ -168,8 +192,23 @@ class LoggedChatClient(ChatClient):
         super().__init__(endpoint, budget)
         self.recorder = recorder
         self.provider = provider
+        self._catchers = local()  # one per thread: the trainer calls from several
+
+    def _send(
+        self,
+        path: str,
+        body: dict[str, JsonValue],
+        headers: dict[str, str],
+        index: int,
+        record: Any,
+    ) -> AgentReply:
+        catcher = _RequestIdCatcher(record)
+        self._catchers.current = catcher
+        reply: AgentReply = super()._send(path, body, headers, index, catcher)
+        return reply
 
     def chat(self, messages: Sequence[Message], *, purpose: str, **kwargs: Any) -> AgentReply:
+        self._catchers.current = None
         before = self.budget.load().calls_used
         started_at, t0 = datetime.now(UTC), time.perf_counter()
         reply: AgentReply | None = None
@@ -209,6 +248,7 @@ class LoggedChatClient(ChatClient):
                     error=error,
                     error_message=message,
                     ledger_seq=after if sent else None,
+                    request_id=getattr(self._catchers.current, "request_id", None),
                 )
 
 
@@ -405,6 +445,6 @@ def open_run(
             run.note_null("prices", "no price table set for this run: costs are unpriced")
         run.note_null(
             "calls[*].request_id",
-            "Kaavali's client does not expose response headers, so request ids are not read",
+            "null for fake calls and when the provider sends no x-request-id / apim-request-id",
         )
         yield recorder

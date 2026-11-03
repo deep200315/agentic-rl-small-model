@@ -4,7 +4,7 @@ import pytest
 
 from app.core.env.kaavali import Agent, LanguageMode, Provenance, ScriptedAgent, Task
 from app.core.env.split import Split, split_tasks
-from app.core.eval.metrics import CostModel, evaluate, summarize
+from app.core.eval.metrics import CostModel, evaluate, summarize, task_bootstrap
 from app.schemas.episode import Episode
 from app.schemas.run import CostBasis, EvalRole, EvalSummary
 
@@ -106,3 +106,22 @@ def test_evaluate_plays_every_task_for_every_trial_with_a_fresh_agent() -> None:
     assert made == expected
     assert [(e.task_id, e.trial) for e in episodes] == expected
     assert wall_seconds > 0
+
+
+def test_task_bootstrap_cis_are_deterministic_and_bracket_the_estimate(
+    make_episode: EpisodeFactory,
+) -> None:
+    episodes = [
+        make_episode(task_id=f"bank-{t:03d}-en", trial=k, passed=(t + k) % 3 != 0)
+        for t in range(10)
+        for k in range(4)
+    ]
+    success, pass_k = task_bootstrap(episodes, [1, 4])
+    assert (success, pass_k) == task_bootstrap(episodes, [1, 4])  # same seed, same CIs
+    rate = sum(e.checks.passed for e in episodes) / len(episodes)
+    assert success[0] <= rate <= success[1]
+    assert pass_k[4][0] <= pass_k[4][1] <= pass_k[1][1]
+    perfect = [
+        make_episode(task_id=f"t{t}", trial=k, passed=True) for t in range(3) for k in range(2)
+    ]
+    assert task_bootstrap(perfect, [2]) == ((1.0, 1.0), {2: (1.0, 1.0)})

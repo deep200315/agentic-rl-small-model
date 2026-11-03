@@ -123,6 +123,9 @@ class EvalSummary(BaseModel):
     resolved: Annotated[int, Field(ge=0)]
     success_rate: Rate
     pass_k: dict[int, Rate]
+    # 95% bootstrap CIs over tasks (a task's trials resampled together).
+    success_ci: tuple[Rate, Rate] | None = None
+    pass_k_ci: dict[int, tuple[Rate, Rate]] = Field(default_factory=dict)
     by_language: dict[LanguageMode, Rate] = Field(default_factory=dict)
     prompt_tokens: Annotated[int, Field(ge=0)] = 0
     completion_tokens: Annotated[int, Field(ge=0)] = 0

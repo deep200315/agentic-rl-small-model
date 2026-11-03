@@ -6,8 +6,9 @@ under `<runs_dir>/<experiment>/` with every call and episode (ENGINEERING.md §1
 """
 
 import asyncio
+import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -42,6 +43,7 @@ from app.core.train.art_grpo import train_grpo as grpo_trainer
 from app.core.train.session import SessionClock
 from app.core.train.sft import SFTRunConfig
 from app.core.train.sft import train_sft as sft_trainer
+from app.schemas.episode import Episode
 from app.schemas.reward import RewardKind
 from app.schemas.run import CostBasis, EvalRole, RunKind, RunSummary
 
@@ -330,11 +332,8 @@ def _eval_spec(
             cost=CostModel(CostBasis.GPU_TIME, settings.gpu_usd_per_hour, "vast.ai dph"),
         )
     checked = frontier_agent(settings)
-    if not settings.frontier_price_source or not settings.frontier_usd_per_m_completion:
-        raise ConfigError(
-            "set ARL_FRONTIER_USD_PER_M_PROMPT / _COMPLETION and ARL_FRONTIER_PRICE_SOURCE "
-            "from the provider's price page first"
-        )
+    # Priced only with prices and their source; otherwise cost per ticket stays "unpriced".
+    priced = bool(settings.frontier_price_source and settings.frontier_usd_per_m_completion)
 
     def make_frontier(recorder: Recorder) -> AgentFactory:
         real = frontier_agent(settings, recorder)
@@ -348,8 +347,10 @@ def _eval_spec(
         provenance=Provenance.REAL,
         provider="azure" if settings.frontier_deployment else "openai-compatible",
         deployment=deployment,
-        cost=CostModel(CostBasis.API_TOKENS, source=settings.frontier_price_source),
-        prices=frontier_prices(settings, deployment),
+        cost=CostModel(CostBasis.API_TOKENS, source=settings.frontier_price_source)
+        if priced
+        else CostModel(),
+        prices=frontier_prices(settings, deployment) if priced else None,
     )
 
 
@@ -420,9 +421,22 @@ def run_eval(
         config=config,
     )
     folder = write_run(runs_dir(settings) / run_id, summary, eval_summary=result)
-    lines = "".join(e.model_dump_json() + "\n" for e in episodes)
-    (folder / EPISODES_FILE).write_text(lines, encoding="utf-8")
+    write_transcripts(folder / EPISODES_FILE, episodes)
     return folder
+
+
+def write_transcripts(path: Path, episodes: Sequence[Episode]) -> None:
+    """Every episode (messages, tool calls, checks) as JSON lines, without the provider's
+    encrypted reasoning: opaque blobs that the next request needed, nothing a reader can use."""
+    lines = []
+    for episode in episodes:
+        data = episode.model_dump(mode="json")
+        for message in data["messages"]:
+            for item in message.get("reasoning_items") or []:
+                if "encrypted_content" in item:
+                    item["encrypted_content"] = "[dropped: provider-encrypted reasoning]"
+        lines.append(json.dumps(data, ensure_ascii=False) + "\n")
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def demo(settings: Settings, steps: int = 40, trials: int = 4) -> list[Path]:

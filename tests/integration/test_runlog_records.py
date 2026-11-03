@@ -37,7 +37,10 @@ def settings(tmp_path: Path) -> Settings:
 
 def reply_with(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> None:
     def post(url: str, **kwargs: Any) -> httpx.Response:
-        return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+        headers = {"x-request-id": "8f14e45f-ceea-467a-9575-9f0d7c1b2e3a"}
+        return httpx.Response(
+            status, json=body, headers=headers, request=httpx.Request("POST", url)
+        )
 
     monkeypatch.setattr(httpx, "post", post)
 
@@ -82,6 +85,7 @@ def test_each_call_is_a_real_record_with_its_ledger_seq_and_tokens(
         (2, True, 200),
     ]
     assert [c["item_id"] for c in calls] == ["item-0", "item-1"]
+    assert {c["request_id"] for c in calls} == {"8f14e45f-ceea-467a-9575-9f0d7c1b2e3a"}
     assert calls[0]["tokens"] == {"input": 1314, "cached_input": 0, "output": 32, "reasoning": 0}
     assert calls[0]["cost_usd"] is None and calls[0]["cost_null_reason"] == "unpriced"
     manifest = json.loads((run_dir / "manifest.json").read_text())

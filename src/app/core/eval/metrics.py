@@ -1,12 +1,16 @@
 """Task success, pass^k (Kaavali's tau-bench estimator) and cost per resolved ticket."""
 
+import random
 import time
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import comb
 from statistics import fmean
 
 from app.core.env.environment import CustomerFactory, run_episode
 from app.core.env.kaavali import Agent, Provenance, Task, TrialResult, pass_hat_k
+from app.core.rewards.reward import VerifiableReward
 from app.core.runlog_io import Recorder, add_episode, episode_item
 from app.schemas.episode import Episode
 from app.schemas.run import CostBasis, EvalRole, EvalSummary
@@ -53,6 +57,38 @@ def _trial(e: Episode) -> TrialResult:
     )
 
 
+def task_bootstrap(
+    episodes: Sequence[Episode],
+    ks: Sequence[int],
+    *,
+    resamples: int = 2000,
+    seed: int = 0,
+    level: float = 0.95,
+) -> tuple[tuple[float, float], dict[int, tuple[float, float]]]:
+    """95% CIs for task success and pass^k, resampling whole tasks (a task's trials together),
+    since trials of one task are not independent. Deterministic for a seed."""
+    outcomes: dict[str, list[bool]] = defaultdict(list)
+    for e in episodes:
+        outcomes[e.task_id].append(e.checks.passed)
+    tasks = [(sum(v), len(v)) for v in outcomes.values()]
+    rng = random.Random(seed)
+    success: list[float] = []
+    pass_k: dict[int, list[float]] = {k: [] for k in ks}
+    for _ in range(resamples):
+        sample = [rng.choice(tasks) for _ in tasks]
+        success.append(sum(c for c, _ in sample) / sum(n for _, n in sample))
+        for k in ks:
+            pass_k[k].append(fmean(comb(c, k) / comb(n, k) for c, n in sample))
+
+    def interval(values: list[float]) -> tuple[float, float]:
+        ordered = sorted(values)
+        low = ordered[int((1 - level) / 2 * (len(ordered) - 1))]
+        high = ordered[int((1 + level) / 2 * (len(ordered) - 1))]
+        return low, high
+
+    return interval(success), {k: interval(v) for k, v in pass_k.items()}
+
+
 def summarize(
     episodes: Sequence[Episode],
     *,
@@ -66,6 +102,9 @@ def summarize(
     cost: CostModel,
 ) -> EvalSummary:
     results = [_trial(e) for e in episodes]
+    success_ci, pass_k_ci = (
+        task_bootstrap(episodes, range(1, trials + 1)) if episodes else (None, {})
+    )
     resolved = sum(e.checks.passed for e in episodes)
     total = cost.total(episodes, wall_seconds)
     priced = cost.basis is not CostBasis.NONE
@@ -82,6 +121,8 @@ def summarize(
         resolved=resolved,
         success_rate=resolved / len(episodes) if episodes else 0.0,
         pass_k={k: pass_hat_k(results, k) for k in range(1, trials + 1)} if results else {},
+        success_ci=success_ci,
+        pass_k_ci=pass_k_ci,
         by_language={
             lang: fmean(e.checks.passed for e in episodes if e.language == lang)
             for lang in languages
@@ -125,6 +166,9 @@ def evaluate(
                     max_agent_steps=MAX_AGENT_STEPS,
                 )
             if recorder is not None:
-                add_episode(recorder, item_id=item_id, arm=arm, task=task, episode=episode)
+                reward = VerifiableReward().score(task, episode)
+                add_episode(
+                    recorder, item_id=item_id, arm=arm, task=task, episode=episode, reward=reward
+                )
             episodes.append(episode)
     return episodes, time.perf_counter() - start
