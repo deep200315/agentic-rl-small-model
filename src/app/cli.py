@@ -262,6 +262,7 @@ def frontier_smoke(
     out = settings.data_dir / "frontier" / f"smoke-{deployment.value}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    (out.parent / f"smoke-{deployment.value}-error.txt").unlink(missing_ok=True)
     typer.echo(
         f"{deployment.value} ({result.model}): tool calls {result.tool_calls or 'none'}, "
         f"verify_customer correct: {result.verify_call_correct}, "

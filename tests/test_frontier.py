@@ -150,6 +150,9 @@ def test_gpt6_deployments_go_through_the_responses_api_with_reasoning_on(
     model: str,
 ) -> None:
     azure_file.write_text(ENV_FILE + "AZURE_LUNA_DEPLOYMENT=gpt-6-luna\n", encoding="utf-8")
+    stale = azure_file.parent / "data" / "frontier" / f"smoke-{deployment}-error.txt"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("HTTP 400 from an earlier call\n", encoding="utf-8")
     monkeypatch.setenv("ARL_HARD_LIMIT", "1")
     get_settings.cache_clear()
     result = run("frontier", "smoke", deployment)
@@ -169,6 +172,7 @@ def test_gpt6_deployments_go_through_the_responses_api_with_reasoning_on(
     assert saved["verify_call_correct"] is True and saved["prompt_tokens"] == 2000
     assert saved["reasoning_tokens"] == 256 and saved["completion_tokens"] == 300
     assert FAKE_KEY not in json.dumps(saved)
+    assert not stale.exists()  # a passing call clears the earlier error
 
 
 def test_a_rejected_smoke_call_reports_the_providers_error_message(

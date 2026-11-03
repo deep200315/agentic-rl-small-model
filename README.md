@@ -220,21 +220,19 @@ This makes exactly one real call. It sends one conversation, a lost card up to t
 verification details, and checks two things: that the key works, and that the model calls
 `verify_customer` with the right arguments. The result goes to `.arl/frontier/smoke-<deployment>.json`.
 
-Smoke results (4 real calls, 2026-11-03; the owner allowed 5):
+Smoke results (5 real calls, 2026-11-03; the owner's allowance of 5 is used up). Every call sent
+the same lost-card conversation, up to the customer's verification details, with Kaavali's 5 tools:
 
-- **gpt-4o** answered correctly: it called `verify_customer` with the right arguments.
-- **gpt-6.1-sol** can't use function tools on chat completions. It failed both ways with HTTP 400:
-  - Reasoning left at its default (`invalid_request_error`): "Function tools with reasoning_effort
-    are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use
-    /v1/responses or set reasoning_effort to 'none'."
-  - With `reasoning_effort: "none"` (`unsupported_value`): "'reasoning_effort' does not support
-    'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'."
-- So gpt-6.1-sol and gpt-6-luna now go through the Responses API, which Kaavali added in
-  `064e24b`:
-  - The request goes to `/openai/v1/responses` with reasoning at the deployment's default effort.
-  - The output limit is at least 4,096 tokens, because it includes the hidden reasoning.
-  - Results are labelled "(Responses API, reasoning on)".
-  - Not yet confirmed against Azure: the next smoke call is the check.
+| call | deployment and request | result |
+| --- | --- | --- |
+| 1 | gpt-4o, chat completions | correct `verify_customer` call; 1,314 tokens in, 32 out; 2.0 s |
+| 2, 3 | gpt-6.1-sol, chat completions, reasoning default | HTTP 400 `invalid_request_error`: "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'." |
+| 4 | gpt-6.1-sol, chat completions, `reasoning_effort: "none"` | HTTP 400 `unsupported_value`: "'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'." |
+| 5 | gpt-6.1-sol, Responses API, reasoning effort low | correct `verify_customer` call; 1,319 tokens in (1,316 written to the prompt cache), 36 out, 0 of them reasoning; 3.6 s |
+
+So gpt-6.1-sol takes function tools only through the Responses API (Kaavali `064e24b`). Its results
+are labelled "reasoning low (Responses API)". gpt-6-luna is untested and goes the same way at its
+default effort.
 
 The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
 
