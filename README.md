@@ -220,6 +220,16 @@ This makes exactly one real call. It sends one conversation, a lost card up to t
 verification details, and checks two things: that the key works, and that the model calls
 `verify_customer` with the right arguments. The result goes to `.arl/frontier/smoke-<deployment>.json`.
 
+Smoke results (3 real calls, 2026-11-03):
+
+- **gpt-4o** answered correctly: it called `verify_customer` with the right arguments.
+- **gpt-6.1-sol** rejected the request on chat completions (HTTP 400, `invalid_request_error`):
+  "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions.
+  To use function tools, use /v1/responses or set reasoning_effort to 'none'."
+  - So sol can only be the frontier model in one of two ways: with `reasoning_effort: "none"` on
+    chat completions, or through the Responses API.
+  - Kaavali's client supports neither yet.
+
 The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deployment and a count:
 
 ```bash
