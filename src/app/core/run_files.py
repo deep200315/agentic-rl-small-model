@@ -42,6 +42,8 @@ def write_run(
     (folder / HACKING_FILE).write_text(_jsonl(hacking), encoding="utf-8")
     if eval_summary is not None:
         (folder / EVAL_FILE).write_text(eval_summary.model_dump_json(indent=2), encoding="utf-8")
+    else:
+        (folder / EVAL_FILE).unlink(missing_ok=True)
     return folder
 
 
