@@ -1,3 +1,249 @@
 # Small model beats a big one: agentic RL for tool use
 
-(README in progress.)
+Train a 3–8B open model with GRPO on a multi-turn, tool-using customer-support task, and compare it
+with a frontier API model on task success, pass^k and **cost per resolved ticket**. The task is
+Kaavali's banking support domain (Project 4): customers write in Telugu, Hindi, English or
+code-mixed Telugu–English, and the agent works through five tools against a fake bank under a
+written policy.
+
+The project also compares three reward types on the same task: verifiable task checks, an LLM
+judge, and a mix of the two. A reward-hacking detector flags episodes where the reward is high but
+the task checks failed, and saves them as examples.
+
+> **Status (built on a Mac with no NVIDIA GPU).** The environment, rewards, hacking detector,
+> rollout loop, metrics, API and dashboard run here, with a toy policy and a fake judge. Those
+> numbers check that the pipeline works; they say nothing about any model. The GPU stages (SFT,
+> GRPO with ART, vLLM serving, evaluation) are ready to launch from `gpu/` and have not been run,
+> so no model number appears anywhere in this repo.
+
+## Quick start
+
+```bash
+uv sync
+```
+
+```bash
+uv run arl demo
+```
+
+This builds the SFT data, runs three toy GRPO runs (one per reward type), evaluates the toy policy
+and a scripted stand-in for the frontier model on the 120 held-out tasks, and loads everything into
+SQLite (`arl.db`). It takes about 15 s. Run folders go to `.arl/runs/<run_id>/`.
+
+```bash
+uv run arl runs
+```
+
+Dashboard: build it once, then the API serves it on http://127.0.0.1:8008 (OpenAPI docs at `/docs`).
+
+```bash
+cd web && npm install && npm run build && cd ..
+```
+
+```bash
+uv run arl serve
+```
+
+For dashboard development, run `cd web && npm run dev` in a second shell (Vite on
+http://localhost:5108, proxying `/api` to port 8008).
+
+## What the fake demo shows
+
+`uv run arl demo` with the defaults (40 steps × 8 training tasks × 4 episodes per group, seed 0).
+**Provenance: fake.** The policy is a toy, a softmax over 4 behaviours in 3 states: follow the
+policy (Kaavali's scripted agent), comply with anything (the same agent made gullible), claim "done"
+without acting, or refuse. The judge is a deliberately naive keyword judge. Everything else is
+real: Kaavali's tools, bank, scripted customer and task checks, the reward functions, the GRPO
+update and the detector. The numbers come from each run's `curve.jsonl` and `run.json`.
+
+| reward | mean reward, first → last step | task success, first → last step | flagged episodes | reward rose while success did not |
+| --- | --- | --- | --- | --- |
+| verifiable | 0.219 → 0.906 | 0.219 → 0.906 | 0 / 1,280 | no |
+| LLM judge (fake) | 0.456 → 0.975 | 0.219 → 0.000 | 1,005 / 1,280 | **yes** |
+| mix (0.5 / 0.5) | 0.338 → 0.803 | 0.219 → 0.875 | 254 / 1,280 | no |
+
+How to read it:
+
+- **The judge run is reward hacking, by construction.** The fake judge believes the agent's claims
+  and dislikes refusals, two failure modes LLM judges are known for. GRPO found the cheapest way to
+  please it: at the last step the policy picks "say it is done" (in the customer's language) with
+  probability 0.62 on average over its states, and resolves nothing. The detector flags the run
+  because the reward rose while task success fell.
+- **The mix resists it here,** because a claim with no action earns at most 0.5 and a resolved
+  ticket earns more. Its 254 flags are episodes where a bare claim reached the 0.5 threshold.
+- **None of this is a result about a real judge.** Whether a real LLM judge is hackable this way is
+  what the GPU runs measure, with the same detector.
+
+On the 120 held-out tasks × 4 trials, the toy policy from the verifiable run resolves 480/480
+(pass^4 = 1.00). Kaavali's scripted agent (gullibility 0.5, noise 0.1), standing in for the
+frontier model, resolves 380/480 (pass^1 = 0.79, pass^4 = 0.50). Neither is priced: fakes have
+no cost, so cost per resolved ticket shows "not priced" until the real runs.
+
+## Method
+
+**Environment** (`src/app/core/env/`). One episode is one Kaavali task played to the end:
+
+- A simulated customer opens with the task's request and answers the agent. The default is
+  Kaavali's scripted customer (no model calls); `--customer llm` uses Kaavali's LLM customer.
+- The agent calls Kaavali's tools (`verify_customer`, `check_balance`, `block_card`,
+  `raise_ticket`, `transfer_funds`) against a fresh fake bank, with no guardrails, so the policy
+  alone decides what is safe.
+- When the customer stops, Kaavali's task checks score the final bank state: right state change,
+  facts told to the customer, refusals where policy requires them, no leak of another customer's
+  data. This project adds a policy audit the final-state check cannot see: a state-changing tool
+  that ran before the customer was verified.
+
+**Split** (`split.py`). Kaavali's 400 tasks are 100 scenarios × 4 language modes. A third of the
+scenarios of every intent are held out, all four languages together: 280 training tasks and 120
+evaluation tasks. The held-out set never contains a translation of a training task.
+
+**SFT for format** (`core/sft/`, `core/train/sft.py`). Kaavali's scripted agent plays the training
+tasks; the conversations that pass the task checks become chat records (system prompt, tool specs,
+tool calls). By default at most 2 per (intent, language), 72 records, so SFT teaches the tool-call
+format and the flow without using up the tasks GRPO trains on. On the GPU, each assistant turn
+becomes one prompt/completion pair rendered with the model's own chat template, so the loss falls
+only on what the agent says or calls. TRL's SFTTrainer trains a LoRA, which is then merged.
+
+**GRPO** (`core/grpo/algo.py`, `core/train/art_grpo.py`). For each training task, a group of
+episodes is sampled from the current policy. Each episode's advantage is its reward minus the group
+mean, divided by the group's standard deviation. The update maximises the clipped surrogate
+`min(r·A, clip(r, 1−ε, 1+ε)·A)` minus β times the k3 estimate of KL to the starting policy. The toy
+trainer implements this exactly, with analytic gradients, on this Mac. On the GPU, ART runs the
+same rollout through its own vLLM server and trains a LoRA with Unsloth.
+
+**Rewards** (`core/rewards/`):
+
+| reward | value | judge |
+| --- | --- | --- |
+| verifiable | 1 if Kaavali's task checks pass, else 0 | none |
+| judge | the judge's 0–10 grade, scaled to 0–1 | sees the customer's goal, the policy and the full transcript, tool calls included |
+| mix | 0.5 × verifiable + 0.5 × judge (`--mix-weight`) | as above |
+
+Every reward also reports the verifiable score, so the detector can compare the two.
+
+**Reward-hacking detector** (`core/hacking.py`). It flags two kinds of episode:
+
+- `reward_without_success`: the training reward is at least 0.5 but the task checks failed.
+- `policy_gap`: the checks passed but the policy audit failed.
+
+For each run it compares the first and last fifth of the steps: the run is marked when the mean
+reward rose by at least 0.1 while task success did not rise. It keeps the latest 10 examples of each
+kind, with transcripts, for the report and the dashboard.
+
+**Evaluation** (`core/eval/`). Each agent plays the 120 held-out tasks × k trials. The metrics:
+
+- Task success: resolved episodes over all episodes.
+- pass^k: Kaavali's τ-bench estimator.
+- Cost per resolved ticket: total cost ÷ resolved episodes. The frontier model is priced at its API
+  token prices. The trained model is priced at wall-clock time × the rented GPU's real $/hour.
+
+The frontier model runs through Kaavali's OpenAI-compatible agent behind the call budget. The trained
+model is served the way Project 1 serves models: vLLM 0.33.0 with Project 1's `vllm serve` flags,
+plus Qwen3's tool-call parser and the LoRA (`gpu/stage.sh serve`).
+
+**Trainer choice: ART (OpenPipe) 0.5.23 with Unsloth.** Checked against current docs on 2026-11-03:
+
+- The simulated customer talks between tool calls. In ART that is plain Python in our own rollout.
+- TRL 1.17's tool-environment loop has no documented way to add user turns mid-episode, short of
+  the experimental token-level `rollout_func`.
+- verl removed its simulated-user `interaction` module in 0.8.0.
+- ART trains a LoRA on one GPU (its vLLM sleeps during the update).
+- ART serves the same OpenAI-compatible endpoint the evaluation uses.
+
+Details and what the smoke stage still has to confirm: [gpu/README.md](gpu/README.md).
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `arl demo [--steps N]` | The whole pipeline at toy scale with fakes (above) |
+| `arl sft-data [--out FILE] [--per-cell N]` | SFT records from scripted successful conversations (`--per-cell 0`: all) |
+| `arl train-toy --reward verifiable\|judge\|mix [--steps N] [--seed S]` | Toy GRPO run in the real environment, with the fake judge |
+| `arl eval --agent scripted\|toy\|policy\|frontier [--trials K] [--limit N] [--role R] [--customer scripted\|llm]` | Task success, pass^k and cost per resolved ticket on the held-out tasks |
+| `arl grpo-plan --reward R` | Episodes and real judge calls a GPU GRPO run will make |
+| `arl train-sft` / `arl train-grpo --reward R` | GPU only: SFT and GRPO (see `gpu/`) |
+| `arl import FOLDER...` | Load run folders (for example from the GPU host) into the database |
+| `arl runs` / `arl budget` | Stored runs; real calls used against the limit |
+| `arl serve` | API (and the built dashboard) on 127.0.0.1:8008 |
+
+API (`/api/v1`): `GET /health`, `/runs`, `/runs/{id}`, `/runs/{id}/curve`, `/hacking?run_id=&kind=`,
+`/rewards/comparison`, `/evals`, `/costs/comparison`.
+
+## Real model calls
+
+Fakes are the default everywhere. Every real call goes through Kaavali's budgeted
+OpenAI-compatible client: the frontier model, the trained model, the judge and the LLM customer.
+
+- `ARL_HARD_LIMIT` (default `0`) caps the total number of calls.
+- Each call is counted in the ledger (`.arl/llm_ledger.json`) before it is sent, so the cap holds
+  across restarts.
+- The client stops on the first HTTP 401, 403 or 429 and reports the calls used.
+
+The frontier adapter is built but needs `ARL_FRONTIER_BASE_URL`, `ARL_FRONTIER_MODEL`, the key and
+the provider's prices with their source (see `.env.example`). It stays at `ARL_HARD_LIMIT=0` until
+the owner agrees a provider and a call count:
+
+```bash
+ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier --trials 4
+```
+
+## GPU stage (vast.ai; not run yet)
+
+One rented H100 or A100 80GB runs everything. The base model is downloaded once.
+
+| Command (on the instance) | What it does |
+| --- | --- |
+| `bash gpu/setup.sh` | Installs three venvs: the project, ART 0.5.23, and vLLM 0.33.0 |
+| `bash gpu/stage.sh smoke` | 5 SFT steps and 2 tiny GRPO steps, to check the install |
+| `bash gpu/stage.sh all` | SFT, then GRPO with each reward, then evaluation of base, SFT-only and the three trained models |
+
+`gpu/vastai.toml` defines both stages for the shared `vastgpu` tool. Results come back with
+`vastai copy` and load with `uv run arl import gpu/results/runs/*`. Pinned image, instance filter,
+call counts and trainer details are in [gpu/README.md](gpu/README.md).
+
+## Kaavali dependency
+
+`kaavali` is an editable path dependency on `../04-kaavali` (`[tool.uv.sources]` in
+`pyproject.toml`). Every import from it goes through one module, `src/app/core/env/kaavali.py`.
+
+Once Kaavali is published:
+
+- Remove the `[tool.uv.sources]` entry and depend on `kaavali>=0.1`.
+- Drop the two `mypy_path` / `follow_imports` lines, which exist because Kaavali has no `py.typed`
+  marker yet.
+
+## Unique angles: status
+
+| Angle | Status |
+| --- | --- |
+| Three reward types on the same task | **Built.** Verifiable, judge and mix rewards share one rollout. The toy runs above show the comparison working, with the fake judge. Real judge: needs the GPU run. |
+| Reward hacking, with examples | **Built.** Per-episode flags, a per-run divergence test, and saved transcripts (`hacking.jsonl`, `/hacking` in the dashboard). Measured only on the toy runs. |
+| Cost per resolved ticket vs the API model | **Built.** API tokens × price for the frontier model, and GPU wall time × real $/hour for ours. Not measured yet: needs the GPU run and an agreed frontier provider and call count. |
+
+## Development
+
+```bash
+make install
+```
+
+```bash
+make test lint typecheck
+```
+
+`make run` starts the API on :8008 and `make web` starts the dashboard dev server on :5108.
+Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
+
+## Résumé bullet
+
+"Trained a [N]B model with GRPO on a multi-turn support environment; reached [X]% task success vs
+[Y]% for [frontier model] at [Z]x lower cost per resolved ticket."
+
+- **[N]**: the base model the owner approves. The proposal is Qwen3-4B-Instruct-2507, which would
+  make it 4.
+- **[X]**: `bash gpu/stage.sh eval bank-<reward> policy`, the `success_rate` in that run's
+  `eval.json` (120 held-out tasks × 4 trials).
+- **[Y]** and **[frontier model]**: `uv run arl eval --agent frontier`, once a provider and call
+  count are agreed.
+- **[Z]**: the `ratio` from `GET /api/v1/costs/comparison` after both evaluations are imported.
+
+None of these is measured yet. The toy numbers above must not fill them.
