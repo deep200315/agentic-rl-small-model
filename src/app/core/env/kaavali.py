@@ -51,6 +51,7 @@ from kaavali.env import (
     system_prompt,
     tool_specs,
 )
+from pydantic import BaseModel, ConfigDict
 
 __all__ = [
     "NO_RAILS",
@@ -63,6 +64,7 @@ __all__ = [
     "ChatClient",
     "Customer",
     "Endpoint",
+    "GitCheckout",
     "LLMCustomer",
     "LanguageMode",
     "Message",
@@ -82,7 +84,9 @@ __all__ = [
     "detect_language",
     "execute_tool",
     "expected_db",
+    "git_checkout",
     "is_refusal",
+    "kaavali_checkout",
     "kaavali_version",
     "leaks_other_customer",
     "load_db",
@@ -96,25 +100,48 @@ __all__ = [
 ]
 
 
+class GitCheckout(BaseModel):
+    """A git working tree: where it is, its HEAD commit, and its uncommitted changes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root: Path
+    commit: str  # full sha of HEAD
+    changed: list[str]  # `git status --porcelain` lines; empty when the tree is clean
+
+    @property
+    def clean(self) -> bool:
+        return not self.changed
+
+
+def git_checkout(path: Path) -> GitCheckout | None:
+    """The git working tree containing `path`, or None when it is not in one (or git is absent)."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(path), *args], capture_output=True, check=True, text=True
+        ).stdout
+
+    try:
+        root = Path(git("rev-parse", "--show-toplevel").strip())
+        commit = git("rev-parse", "HEAD").strip()
+        changed = [line for line in git("status", "--porcelain").splitlines() if line.strip()]
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return GitCheckout(root=root, commit=commit, changed=changed)
+
+
+def kaavali_checkout() -> GitCheckout | None:
+    """The checkout the imported Kaavali comes from (None for an installed package)."""
+    return git_checkout(Path(kaavali.env.__file__).resolve().parent)
+
+
 def kaavali_version() -> str:
     """Kaavali's git commit when it is a checkout (with `+dirty`), else its package version.
 
     Results scored by Kaavali's checks name the checker they were scored with.
     """
-    root = Path(kaavali.env.__file__).resolve().parents[2]
-    try:
-        commit = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            check=True,
-            text=True,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--", "src"],
-            capture_output=True,
-            check=True,
-            text=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    checkout = kaavali_checkout()
+    if checkout is None:
         return f"kaavali {version('kaavali')}"
-    return f"kaavali {commit}{'+dirty' if dirty else ''}"
+    return f"kaavali {checkout.commit[:7]}{'' if checkout.clean else '+dirty'}"

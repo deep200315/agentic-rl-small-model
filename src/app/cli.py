@@ -20,7 +20,7 @@ from app.core.env.split import EvalPlan
 from app.core.eval.agents import CustomerChoice, JudgeChoice, make_judge
 from app.core.eval.client import ConfigError, budget
 from app.core.eval.frontier import call_plan, check_targets, recorded_smoke
-from app.core.eval.gate import Bound, load_thresholds, run_gate
+from app.core.eval.gate import Bound, GateError, load_thresholds, run_gate
 from app.core.eval.rescore import ReplayMismatch
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
@@ -443,6 +443,8 @@ def eval_gate_cmd(
     with tempfile.TemporaryDirectory(prefix="arl-gate-") as workdir:
         try:
             result = run_gate(bounds, Path(workdir))
+        except GateError as exc:
+            _fail(f"eval gate cannot run: {exc}")
         except ReplayMismatch as exc:
             _fail(f"the frontier transcript does not replay: {exc}")
     width = max(map(len, result.values))
@@ -452,9 +454,10 @@ def eval_gate_cmd(
         )
     if report is not None:
         report.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    checker = f"Kaavali {result.kaavali.commit[:7]}, clean, at {result.kaavali.root}"
     if not result.ok:
-        _fail(f"eval gate FAILED ({result.checker}):\n  " + "\n  ".join(result.failures))
-    typer.echo(f"eval gate passed: {len(bounds.metrics)} bounds, checks from {result.checker}")
+        _fail(f"eval gate FAILED ({checker}):\n  " + "\n  ".join(result.failures))
+    typer.echo(f"eval gate passed: {len(bounds.metrics)} bounds, checks from {checker}")
 
 
 @app.command("import")

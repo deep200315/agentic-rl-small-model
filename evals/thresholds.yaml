@@ -7,6 +7,11 @@
 #   change means the code, the data or Kaavali's checks changed: look before editing them.
 # - floor or ceiling: quality that may improve but must not get worse.
 
+# The Kaavali commit every number below was measured with (it includes the refusal fix 5af1b80).
+# The gate runs only against a clean checkout of it: `make eval-gate` (evals/gate.sh) clones it
+# into a temporary folder, so ../04-kaavali's working tree never leaks into the scores, and CI
+# checks out the same commit. Keep this line free of comments: evals/gate.sh and CI read it.
+kaavali_commit: ee0d8538492332cff98f38befeac658580498760
 # Kaavali's 400 tasks (src/kaavali/core/domain/data/tasks.jsonl, unchanged since 0c417dd).
 tasks_sha256: 786a44f2094cf02b20640175cb0d512f4a632a3a5bec1c5d0971d8203f38e066
 frontier_source: results/eval/eval-frontier-20261103-143021-a980

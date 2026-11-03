@@ -6,6 +6,16 @@ recomputes all of them from those runs, and from seeded fakes, with no model cal
 It fails if any number leaves its bounds in [`evals/thresholds.yaml`](evals/thresholds.yaml).
 `make check` and CI both run the gate.
 
+**The gate is reproducible.** It scores only with the Kaavali commit pinned in the thresholds
+file, `kaavali_commit`, which is `ee0d853`:
+
+- `make eval-gate` (`evals/gate.sh`) clones that commit into a temporary folder and scores with
+  the clone. It never uses `../04-kaavali`'s working tree, which may be mid-edit.
+- Run any other way, the gate refuses to start on a different commit or on uncommitted changes.
+- CI checks out the same commit.
+- Moving the pin is a reviewed change: set the new commit, run `make eval-gate`, and review every
+  number that changes.
+
 ## What "good" means here
 
 **Primary metrics:**
@@ -53,7 +63,7 @@ hand-checked examples in `tests/unit/test_eval.py`, `test_eval_gate.py` and `tes
 | **size** | 30 tasks × 4 trials = 120 episodes. The full plan is all 120 held-out tasks | 280 tasks |
 | **source** | Kaavali (project 04), `kaavali.env.load_tasks()`: 400 tasks, 100 base scenarios × 4 language modes | the same 400 |
 | **licence** | Apache-2.0 (Kaavali's licence; the owner's own synthetic data, never published) | same |
-| **version** | Kaavali `ee0d853`; `tasks.jsonl` sha256 `786a44f2…f38e066`, unchanged since `0c417dd`. The gate checks the hash | same |
+| **version** | Kaavali `ee0d853`, the commit pinned in the thresholds file. `tasks.jsonl` sha256 `786a44f2…f38e066`, unchanged since `0c417dd`. The gate checks the hash | same |
 | **customer** | Kaavali's scripted customer: at most 3 customer messages, 6 agent steps per message | same |
 
 **How the split was built** (`src/app/core/env/split.py`):
@@ -151,7 +161,7 @@ item, as a pipeline check.
 **Fake mode first.** No calls, no GPU, a few minutes on a laptop:
 
 ```bash
-make eval-gate                    # every number above, recomputed and checked against its bounds
+make eval-gate                    # every number above, recomputed with the pinned Kaavali and checked
 uv run arl demo                   # the three toy GRPO runs (R8-R10) and two fake evaluations (R7)
 uv run arl eval --agent scripted  # R7 alone: 30 held-out tasks x 4 trials
 uv run arl rescore results/eval/eval-frontier-20261103-143021-a980 --results "$(mktemp -d)"  # R1, from R3's transcripts

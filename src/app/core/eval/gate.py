@@ -8,7 +8,8 @@
 4. The fake evaluations (scripted baseline and toy policy) on the small plan. They must match the
    committed runs item for item.
 5. The train/held-out split, checked for leakage and overlap.
-Every value is compared with its bounds in `evals/thresholds.yaml`.
+Every value is compared with its bounds in `evals/thresholds.yaml`. It runs only against a clean
+checkout of the Kaavali commit pinned there; `evals/gate.sh` (`make eval-gate`) provides one.
 """
 
 import hashlib
@@ -22,7 +23,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
-from app.core.env.kaavali import ScriptedAgent, kaavali_version, load_tasks
+from app.core.env.kaavali import GitCheckout, ScriptedAgent, kaavali_checkout, load_tasks
 from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
 from app.core.eval.leakage import LeakageReport, leakage_report
 from app.core.eval.metrics import (
@@ -51,9 +52,17 @@ class Bound(BaseModel):
     max: float | None = None
 
 
+class GateError(Exception):
+    """The gate cannot run: its inputs are not the pinned ones."""
+
+
 class Thresholds(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # The Kaavali commit every number was measured with. The gate runs only against a clean
+    # checkout of it: Kaavali is an editable path dependency, so its working tree may be
+    # mid-edit, and a gate that scores with uncommitted checks is not reproducible.
+    kaavali_commit: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
     tasks_sha256: str  # Kaavali's task set the numbers were measured on
     frontier_source: Path  # a committed eval run with episodes.jsonl and eval-summary.json
     toy_sources: dict[RewardKind, Path]  # committed toy GRPO runs
@@ -66,7 +75,7 @@ class Thresholds(BaseModel):
 class GateResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    checker: str  # the Kaavali version the checks ran with
+    kaavali: GitCheckout  # the checkout the checks ran with: the pinned commit, clean
     values: dict[str, float]
     failures: list[str]
     leakage: LeakageReport
@@ -74,6 +83,28 @@ class GateResult(BaseModel):
     @property
     def ok(self) -> bool:
         return not self.failures
+
+
+def check_kaavali(pin: str, checkout: GitCheckout | None) -> GitCheckout:
+    """The Kaavali checkout, if it is a clean checkout of `pin`; otherwise GateError."""
+    fix = "Run `make eval-gate`, which scores with a clean clone of the pinned commit."
+    if checkout is None:
+        raise GateError(f"Kaavali is not a git checkout, so its commit is unknown. {fix}")
+    if checkout.commit != pin:
+        raise GateError(
+            f"Kaavali at {checkout.root} is at {checkout.commit[:7]}, but the gate is pinned to "
+            f"{pin[:7]} (evals/thresholds.yaml, kaavali_commit). {fix} To move the pin, set "
+            "kaavali_commit to the new commit, run `make eval-gate` and review every number "
+            "that changes before committing."
+        )
+    if not checkout.clean:
+        files = ", ".join(line[3:] for line in checkout.changed[:5])
+        more = f" and {len(checkout.changed) - 5} more" if len(checkout.changed) > 5 else ""
+        raise GateError(
+            f"Kaavali at {checkout.root} has uncommitted changes ({files}{more}), so its "
+            f"checks are not the pinned ones. {fix}"
+        )
+    return checkout
 
 
 def load_thresholds(path: Path) -> Thresholds:
@@ -189,6 +220,7 @@ def _offline(name: str, make_agent: AgentFactory, source: Path, trials: int) -> 
 
 
 def run_gate(thresholds: Thresholds, workdir: Path) -> GateResult:
+    checkout = check_kaavali(thresholds.kaavali_commit, kaavali_checkout())
     settings = Settings(
         data_dir=workdir / "data",
         runs_dir=workdir / "runs",
@@ -268,7 +300,7 @@ def run_gate(thresholds: Thresholds, workdir: Path) -> GateResult:
 
     floats = {name: float(value) for name, value in values.items()}
     return GateResult(
-        checker=kaavali_version(),
+        kaavali=checkout,
         values=floats,
         failures=compare(floats, thresholds.metrics),
         leakage=report,

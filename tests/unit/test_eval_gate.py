@@ -3,11 +3,15 @@
 import json
 from pathlib import Path
 
-from app.core.env.kaavali import load_tasks
+import pytest
+
+from app.core.env.kaavali import GitCheckout, load_tasks
 from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
 from app.core.eval.gate import (
     Bound,
+    GateError,
     agreement,
+    check_kaavali,
     compare,
     load_thresholds,
     tasks_sha256,
@@ -127,3 +131,30 @@ def test_the_committed_thresholds_name_committed_runs() -> None:
     for name, bound in thresholds.metrics.items():
         assert bound.min is not None or bound.max is not None, name
     assert thresholds.tasks_sha256 == tasks_sha256()  # the numbers were measured on these tasks
+
+
+PIN = "e" * 40
+
+
+def test_check_kaavali_accepts_only_a_clean_checkout_of_the_pinned_commit() -> None:
+    clean = GitCheckout(root=Path("/k"), commit=PIN, changed=[])
+    assert check_kaavali(PIN, clean) is clean
+    with pytest.raises(GateError, match="not a git checkout"):
+        check_kaavali(PIN, None)
+    with pytest.raises(GateError, match=r"is at aaaaaaa, but the gate is pinned to eeeeeee"):
+        check_kaavali(PIN, GitCheckout(root=Path("/k"), commit="a" * 40, changed=[]))
+    dirty = [" M src/kaavali/core/domain/language.py", "?? src/kaavali/new.py"]
+    listed = r"uncommitted changes \(src/kaavali/core/domain/language\.py, src/kaavali/new\.py\)"
+    with pytest.raises(GateError, match=listed):
+        check_kaavali(PIN, GitCheckout(root=Path("/k"), commit=PIN, changed=dirty))
+
+
+def test_check_kaavali_names_the_first_changes_and_counts_the_rest() -> None:
+    changed = [f" M src/f{i}.py" for i in range(8)]
+    with pytest.raises(GateError, match=r"src/f4.py and 3 more\)"):
+        check_kaavali(PIN, GitCheckout(root=Path("/k"), commit=PIN, changed=changed))
+
+
+def test_the_committed_pin_is_a_full_commit_sha() -> None:
+    pin = load_thresholds(PROJECT / "evals" / "thresholds.yaml").kaavali_commit
+    assert len(pin) == 40 and int(pin, 16) >= 0

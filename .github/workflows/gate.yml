@@ -5,8 +5,9 @@
 # Kaavali, runlog and vastgpu are path dependencies (../04-kaavali, ../00-runlog,
 # ../00-vastgpu), so all four repositories are checked out side by side, as on the owner's
 # Mac. This assumes they are published as <owner>/<folder name>; change the *_REPO values if
-# not. Kaavali has no release tag yet, so it is pinned to the commit the gate's numbers were
-# measured with (ee0d853: the refusal fix the frontier re-score depends on).
+# not. Kaavali has no release tag yet, so it is checked out at the commit pinned in
+# evals/thresholds.yaml (kaavali_commit), the one the gate's numbers were measured with; the
+# gate refuses any other commit and any uncommitted change.
 name: gate
 
 on:
@@ -16,7 +17,6 @@ on:
 
 env:
   KAAVALI_REPO: ${{ github.repository_owner }}/04-kaavali
-  KAAVALI_REF: ee0d8538492332cff98f38befeac658580498760
   RUNLOG_REPO: ${{ github.repository_owner }}/00-runlog
   VASTGPU_REPO: ${{ github.repository_owner }}/00-vastgpu
 
@@ -31,11 +31,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: 08-agentic-rl-small-model
+      - id: pin
+        run: echo "kaavali=$(sed -n 's/^kaavali_commit: *//p' evals/thresholds.yaml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: ${{ env.KAAVALI_REPO }}
-          ref: ${{ env.KAAVALI_REF }}
+          ref: ${{ steps.pin.outputs.kaavali }}
           path: 04-kaavali
+          fetch-depth: 0  # evals/gate.sh clones the pinned commit from this checkout
       - uses: actions/checkout@v7
         with:
           repository: ${{ env.RUNLOG_REPO }}

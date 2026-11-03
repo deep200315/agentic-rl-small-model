@@ -7,7 +7,7 @@ install:
 lint:
 	uv run ruff check src tests
 	uv run ruff format --check src tests
-	shellcheck gpu/*.sh gpu/kaggle/*.sh
+	shellcheck gpu/*.sh gpu/kaggle/*.sh evals/*.sh
 
 typecheck:
 	uv run mypy
@@ -27,11 +27,11 @@ secret-scan:
 validate-results:
 	uv run runlog validate-all results
 
-# The regression gate (EVALS.md): re-score the committed frontier and toy runs with today's
-# Kaavali checks and rerun the offline evals; fails on any value outside evals/thresholds.yaml.
-# No model calls, no GPU.
+# The regression gate (EVALS.md): re-score the committed frontier and toy runs and rerun the
+# offline evals; fails on any value outside evals/thresholds.yaml. It scores with a clean clone
+# of the Kaavali commit pinned there, never ../04-kaavali's working tree. No calls, no GPU.
 eval-gate:
-	uv run arl eval-gate
+	bash evals/gate.sh
 
 # Everything a change must pass, from a fresh clone: install, format and lint, types, tests
 # with the coverage floor on core/, the secret scan, the committed experiment logs and the
