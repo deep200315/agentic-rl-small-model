@@ -11,7 +11,7 @@ from pathlib import Path
 
 from app.config import Settings
 from app.core.env.kaavali import Agent, Provenance, ScriptedAgent, Task
-from app.core.env.split import Split, split_tasks
+from app.core.env.split import EvalPlan, Split, eval_tasks, split_tasks
 from app.core.eval.agents import (
     ConfigError,
     CustomerChoice,
@@ -92,6 +92,7 @@ def run_eval(
     agent: EvalAgent,
     *,
     trials: int,
+    plan: EvalPlan = EvalPlan.SMALL,
     limit: int | None = None,
     role: EvalRole | None = None,
     toy_run: Path | None = None,
@@ -99,8 +100,8 @@ def run_eval(
     gullibility: float = 0.5,
     noise: float = 0.1,
 ) -> Path:
-    """Evaluate one agent on the held-out tasks and write an eval run folder."""
-    tasks = split_tasks(Split.EVAL)[:limit]
+    """Evaluate one agent on the plan's held-out tasks and write an eval run folder."""
+    tasks = eval_tasks(plan)[:limit]
     cost = CostModel()
     provenance = Provenance.FAKE
     if agent is EvalAgent.SCRIPTED:
@@ -151,7 +152,13 @@ def run_eval(
         created_at=datetime.now(UTC),
         model=model,
         trainer="",
-        config={"agent": agent.value, "trials": trials, "tasks": len(tasks), "customer": customer},
+        config={
+            "agent": agent.value,
+            "plan": plan.value,
+            "trials": trials,
+            "tasks": len(tasks),
+            "customer": customer.value,
+        },
     )
     folder = write_run(runs_dir(settings) / run_id, summary, eval_summary=result)
     lines = "".join(e.model_dump_json() + "\n" for e in episodes)

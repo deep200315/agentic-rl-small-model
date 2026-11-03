@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # One command per GPU stage. Runs ON the instance after gpu/setup.sh, from the repo root:
 #
-#   bash gpu/stage.sh smoke                  5 SFT steps + 2 tiny GRPO steps (results/smoke/)
+#   bash gpu/stage.sh smoke                  5 SFT steps, then 2 tiny GRPO steps with the judge up,
+#                                            sampling GPU memory (gpu/results/smoke/memory.txt)
 #   bash gpu/stage.sh sft                    SFT for format -> gpu/results/sft/merged
 #   bash gpu/stage.sh judge                  judge model on 127.0.0.1:8102 (background vLLM)
 #   bash gpu/stage.sh grpo verifiable|judge|mix
 #   bash gpu/stage.sh serve RUN_ID           trained LoRA on 127.0.0.1:8000 (background vLLM)
 #   bash gpu/stage.sh serve-base             the untrained base model on 127.0.0.1:8000
 #   bash gpu/stage.sh eval MODEL ROLE        e.g. eval bank-mix policy, eval base baseline
+#                                            (PLAN=small: 30 held-out tasks, the default; PLAN=full: 120)
 #   bash gpu/stage.sh stop                   stop the vLLM servers this script started
 #   bash gpu/stage.sh all                    everything above in order, on one instance
 #
@@ -21,7 +23,11 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}"
-JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}"
+JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-8B}"
+# Qwen3-8B thinks by default; the judge answers without thinking. Set JUDGE_FLAGS="" for a
+# judge that has no thinking mode.
+JUDGE_FLAGS="${JUDGE_FLAGS:---reasoning-parser qwen3 --default-chat-template-kwargs {\"enable_thinking\":false}}"
+JUDGE_GPU_UTIL="${JUDGE_GPU_UTIL:-0.30}"
 RESULTS="gpu/results"
 LOGS="$RESULTS/logs"
 VLLM="gpu/.venv-vllm/bin/vllm"
@@ -61,6 +67,11 @@ start_vllm() { # name, port, model, extra flags...
   echo "$name up on 127.0.0.1:$port (pid $(cat "$LOGS/$name.pid"))"
 }
 
+sample_memory() { # csv file; prints the sampler's pid
+  nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits -lms 1000 >"$1" &
+  echo $!
+}
+
 latest_checkpoint() { # run id
   find "$RESULTS/runs/$1/art" -type d -path '*/checkpoints/*' 2>/dev/null | sort | tail -n 1
 }
@@ -68,12 +79,21 @@ latest_checkpoint() { # run id
 stage="${1:-}"
 case "$stage" in
   smoke)
+    # 8 real judge calls (2 steps x 2 tasks x 2 episodes): ARL_HARD_LIMIT must allow them.
     export ARL_DATA_DIR="$RESULTS/smoke"
+    mkdir -p "$ARL_DATA_DIR" "$LOGS"
     "$ARL" sft-data --out "$ARL_DATA_DIR/sft/train.jsonl"
     "$TRAIN_ARL" train-sft --base-model "$BASE_MODEL" --data "$ARL_DATA_DIR/sft/train.jsonl" \
       --out "$ARL_DATA_DIR/sft" --max-steps 5
-    "$TRAIN_ARL" train-grpo --reward verifiable --judge fake --base-model "$ARL_DATA_DIR/sft/merged" \
+    sampler="$(sample_memory "$LOGS/smoke-memory.csv")"
+    bash "$0" judge
+    "$TRAIN_ARL" train-grpo --reward mix --judge llm --base-model "$ARL_DATA_DIR/sft/merged" \
       --steps 2 --tasks-per-step 2 --group-size 2
+    bash "$0" stop
+    kill "$sampler"
+    awk -F', ' -v judge="$JUDGE_MODEL" '$1 > peak { peak = $1; total = $2 }
+      END { printf "peak_mib=%d total_mib=%d share=%.2f judge=%s\n", peak, total, peak / total, judge }' \
+      "$LOGS/smoke-memory.csv" | tee "$ARL_DATA_DIR/memory.txt"
     ;;
   sft)
     "$ARL" sft-data --out "$RESULTS/sft/train.jsonl"
@@ -81,8 +101,9 @@ case "$stage" in
       --out "$RESULTS/sft"
     ;;
   judge)
+    # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
     start_vllm judge 8102 "$JUDGE_MODEL" "${SERVE_FLAGS[@]}" --served-model-name judge \
-      --gpu-memory-utilization 0.25
+      --gpu-memory-utilization "$JUDGE_GPU_UTIL" $JUDGE_FLAGS
     ;;
   grpo)
     reward="${2:-}"
@@ -113,7 +134,7 @@ case "$stage" in
     [[ -n "$model" ]] || die "usage: stage.sh eval MODEL [policy|baseline]"
     [[ -n "${ARL_GPU_USD_PER_HOUR:-}" ]] || die "set ARL_GPU_USD_PER_HOUR to the instance's real dph"
     ARL_POLICY_BASE_URL=http://127.0.0.1:8000/v1 ARL_POLICY_MODEL="$model" \
-      "$ARL" eval --agent policy --role "$role" --trials 4
+      "$ARL" eval --agent policy --role "$role" --trials 4 --plan "${PLAN:-small}"
     ;;
   stop)
     for name in policy judge; do
@@ -143,7 +164,7 @@ case "$stage" in
     done
     ;;
   *)
-    sed -n '2,18p' "$0"
+    sed -n '2,20p' "$0"
     exit 2
     ;;
 esac

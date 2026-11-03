@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 
 import pytest
@@ -17,7 +17,7 @@ from app.core.env.kaavali import (
     Usage,
     load_tasks,
 )
-from app.core.env.split import Split, held_out_bases, split_tasks
+from app.core.env.split import EvalPlan, Split, eval_tasks, held_out_bases, split_tasks
 
 
 def english(intent: str) -> Task:
@@ -150,3 +150,13 @@ def test_episode_sums_token_usage_over_agent_steps() -> None:
     assert episode.prompt_tokens == 200
     assert episode.completion_tokens == 14
     assert episode.cost_usd == pytest.approx(0.002)
+
+
+def test_small_eval_plan_plays_every_held_out_scenario_once_in_rotating_languages() -> None:
+    small, full = eval_tasks(EvalPlan.SMALL), eval_tasks(EvalPlan.FULL)
+    assert len(small) == 30 and len(full) == 120
+    assert {t.id for t in small} <= {t.id for t in full}
+    assert len({t.base_id for t in small}) == 30
+    assert {t.intent for t in small} == {t.intent for t in full}
+    counts = Counter(t.language for t in small)
+    assert sorted(counts.values()) == [7, 7, 8, 8]

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.config import Settings, get_settings
 from app.core import run_service
 from app.core.env.kaavali import BudgetExceededError, ProviderStoppedError
-from app.core.env.split import Split, split_tasks
+from app.core.env.split import EvalPlan, Split, split_tasks
 from app.core.eval.agents import ConfigError, CustomerChoice, JudgeChoice, budget, make_judge
 from app.core.grpo.toy_trainer import ToyGRPOConfig
 from app.core.pipeline import (
@@ -89,18 +89,22 @@ def train_toy_cmd(
 def eval_cmd(
     agent: Annotated[EvalAgent, typer.Option(help="Agent to evaluate")] = EvalAgent.SCRIPTED,
     trials: Annotated[int, typer.Option(min=1, help="Trials per task (pass^k up to k)")] = 4,
-    limit: Annotated[int | None, typer.Option(min=1, help="First N held-out tasks")] = None,
+    plan: Annotated[
+        EvalPlan, typer.Option(help="small: 30 held-out tasks; full: all 120")
+    ] = EvalPlan.SMALL,
+    limit: Annotated[int | None, typer.Option(min=1, help="Only the plan's first N tasks")] = None,
     role: Annotated[EvalRole | None, typer.Option(help="Override the comparison role")] = None,
     toy_run: Annotated[Path | None, typer.Option(help="Toy run folder (agent=toy)")] = None,
     customer: CustomerChoice = CustomerChoice.SCRIPTED,
 ) -> None:
-    """Task success, pass^k and cost per resolved ticket on the 120 held-out tasks."""
+    """Task success, pass^k and cost per resolved ticket on held-out tasks."""
     settings = _settings()
     try:
         folder = run_eval(
             settings,
             agent,
             trials=trials,
+            plan=plan,
             limit=limit,
             role=role,
             toy_run=toy_run,

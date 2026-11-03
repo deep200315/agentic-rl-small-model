@@ -47,7 +47,7 @@ class ArtGRPOConfig(BaseModel):
     mix_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     hacking_threshold: Annotated[float, Field(ge=0, le=1)] = 0.5
     # Share of GPU memory for ART's vLLM; the rest is left for the judge's vLLM.
-    gpu_memory_utilization: Annotated[float, Field(gt=0, le=0.95)] = 0.55
+    gpu_memory_utilization: Annotated[float, Field(gt=0, le=0.95)] = 0.50
     seed: int = 0
 
     @computed_field  # type: ignore[prop-decorator]

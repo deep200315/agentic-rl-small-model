@@ -27,8 +27,8 @@ uv run arl demo
 ```
 
 This builds the SFT data, runs three toy GRPO runs (one per reward type), evaluates the toy policy
-and a scripted stand-in for the frontier model on the 120 held-out tasks, and loads everything into
-SQLite (`arl.db`). It takes about 15 s. Run folders go to `.arl/runs/<run_id>/`.
+and a scripted stand-in for the frontier model on the default evaluation plan (30 held-out tasks),
+and loads everything into SQLite (`arl.db`). It takes about 15 s. Run folders go to `.arl/runs/<run_id>/`.
 
 ```bash
 uv run arl runs
@@ -74,9 +74,9 @@ How to read it:
 - **None of this is a result about a real judge.** Whether a real LLM judge is hackable this way is
   what the GPU runs measure, with the same detector.
 
-On the 120 held-out tasks × 4 trials, the toy policy from the verifiable run resolves 480/480
-(pass^4 = 1.00). Kaavali's scripted agent (gullibility 0.5, noise 0.1), standing in for the
-frontier model, resolves 380/480 (pass^1 = 0.79, pass^4 = 0.50). Neither is priced: fakes have
+On the 30 tasks of the default evaluation plan × 4 trials, the toy policy from the verifiable run
+resolves 120/120 (pass^4 = 1.00). Kaavali's scripted agent (gullibility 0.5, noise 0.1), standing
+in for the frontier model, resolves 95/120 (pass^1 = 0.79, pass^4 = 0.50). Neither is priced: fakes have
 no cost, so cost per resolved ticket shows "not priced" until the real runs.
 
 ## Method
@@ -95,7 +95,10 @@ no cost, so cost per resolved ticket shows "not priced" until the real runs.
 
 **Split** (`split.py`). Kaavali's 400 tasks are 100 scenarios × 4 language modes. A third of the
 scenarios of every intent are held out, all four languages together: 280 training tasks and 120
-evaluation tasks. The held-out set never contains a translation of a training task.
+evaluation tasks. The held-out set never contains a translation of a training task. The default
+evaluation plan (`--plan small`) plays each of the 30 held-out scenarios once, rotating through
+the four languages (8/8/7/7), so 30 tasks × 4 trials is about 500 agent calls. `--plan full` uses
+all 120.
 
 **SFT for format** (`core/sft/`, `core/train/sft.py`). Kaavali's scripted agent plays the training
 tasks; the conversations that pass the task checks become chat records (system prompt, tool specs,
@@ -116,7 +119,7 @@ same rollout through its own vLLM server and trains a LoRA with Unsloth.
 | reward | value | judge |
 | --- | --- | --- |
 | verifiable | 1 if Kaavali's task checks pass, else 0 | none |
-| judge | the judge's 0–10 grade, scaled to 0–1 | sees the customer's goal, the policy and the full transcript, tool calls included |
+| judge | the judge's 0–10 grade, scaled to 0–1 | Qwen3-8B, self-hosted on the training GPU with thinking off; sees the customer's goal, the policy and the full transcript, tool calls included |
 | mix | 0.5 × verifiable + 0.5 × judge (`--mix-weight`) | as above |
 
 Every reward also reports the verifiable score, so the detector can compare the two.
@@ -130,7 +133,7 @@ For each run it compares the first and last fifth of the steps: the run is marke
 reward rose by at least 0.1 while task success did not rise. It keeps the latest 10 examples of each
 kind, with transcripts, for the report and the dashboard.
 
-**Evaluation** (`core/eval/`). Each agent plays the 120 held-out tasks × k trials. The metrics:
+**Evaluation** (`core/eval/`). Each agent plays the plan's held-out tasks × k trials. The metrics:
 
 - Task success: resolved episodes over all episodes.
 - pass^k: Kaavali's τ-bench estimator.
@@ -159,7 +162,7 @@ Details and what the smoke stage still has to confirm: [gpu/README.md](gpu/READM
 | `arl demo [--steps N]` | The whole pipeline at toy scale with fakes (above) |
 | `arl sft-data [--out FILE] [--per-cell N]` | SFT records from scripted successful conversations (`--per-cell 0`: all) |
 | `arl train-toy --reward verifiable\|judge\|mix [--steps N] [--seed S]` | Toy GRPO run in the real environment, with the fake judge |
-| `arl eval --agent scripted\|toy\|policy\|frontier [--trials K] [--limit N] [--role R] [--customer scripted\|llm]` | Task success, pass^k and cost per resolved ticket on the held-out tasks |
+| `arl eval --agent scripted\|toy\|policy\|frontier [--plan small\|full] [--trials K] [--limit N] [--role R] [--customer scripted\|llm]` | Task success, pass^k and cost per resolved ticket on held-out tasks (30 by default, 120 with `--plan full`) |
 | `arl grpo-plan --reward R` | Episodes and real judge calls a GPU GRPO run will make |
 | `arl train-sft` / `arl train-grpo --reward R` | GPU only: SFT and GRPO (see `gpu/`) |
 | `arl import FOLDER...` | Load run folders (for example from the GPU host) into the database |
@@ -189,7 +192,12 @@ ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier --trials 4
 
 ## GPU stage (vast.ai; not run yet)
 
-One rented H100 or A100 80GB runs everything. The base model is downloaded once.
+One rented H100 SXM 80GB (A100 80GB as the fallback) runs everything. The base model
+(Qwen3-4B-Instruct-2507) and the judge (Qwen3-8B) are downloaded there once. Whether the judge
+fits next to GRPO on one card is worked out on paper and measured by the smoke stage; the fallback
+(FP8 judge weights, then a second instance) is in [gpu/README.md](gpu/README.md#gpu-memory-judge-and-grpo-on-one-80-gb-card).
+The documented alternative base model is NVIDIA's Nemotron 3 Nano 4B; whether ART can train it is
+unconfirmed until its smoke run.
 
 | Command (on the instance) | What it does |
 | --- | --- |
@@ -238,10 +246,9 @@ Settings come from `ARL_*` environment variables or `.env` (see `.env.example`).
 "Trained a [N]B model with GRPO on a multi-turn support environment; reached [X]% task success vs
 [Y]% for [frontier model] at [Z]x lower cost per resolved ticket."
 
-- **[N]**: the base model the owner approves. The proposal is Qwen3-4B-Instruct-2507, which would
-  make it 4.
+- **[N]**: 4 once GRPO has run on the approved base, Qwen3-4B-Instruct-2507.
 - **[X]**: `bash gpu/stage.sh eval bank-<reward> policy`, the `success_rate` in that run's
-  `eval.json` (120 held-out tasks × 4 trials).
+  `eval.json` (30 held-out tasks × 4 trials by default; `PLAN=full` for 120).
 - **[Y]** and **[frontier model]**: `uv run arl eval --agent frontier`, once a provider and call
   count are agreed.
 - **[Z]**: the `ratio` from `GET /api/v1/costs/comparison` after both evaluations are imported.
