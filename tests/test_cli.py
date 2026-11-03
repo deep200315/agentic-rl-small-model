@@ -2,10 +2,9 @@ import os
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
+import httpx
 import pytest
-from kaavali.core.llm import client as kaavali_client
 from typer.testing import CliRunner, Result
 
 from app.cli import app
@@ -47,9 +46,7 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 def http_posts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every real model call ends in httpx.post inside Kaavali's client: record, never send."""
     sent: list[str] = []
-    monkeypatch.setattr(
-        kaavali_client, "httpx", SimpleNamespace(post=lambda url, **_: sent.append(url))
-    )
+    monkeypatch.setattr(httpx, "post", lambda url, **_: sent.append(url))
     return sent
 
 

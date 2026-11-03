@@ -1,12 +1,10 @@
 import json
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from kaavali.core.llm import client as kaavali_client
 
 from app.core.env.kaavali import (
     BudgetExceededError,
@@ -120,9 +118,7 @@ def test_llm_judge_at_hard_limit_zero_raises_before_any_request(
     make_episode: EpisodeFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[str] = []
-    monkeypatch.setattr(
-        kaavali_client, "httpx", SimpleNamespace(post=lambda url, **_: sent.append(url))
-    )
+    monkeypatch.setattr(httpx, "post", lambda url, **_: sent.append(url))
     client = judge_client(tmp_path, hard_limit=0)
     with pytest.raises(BudgetExceededError):
         LLMJudge(client).grade(TASK, make_episode(reply=ANSWER))
@@ -144,7 +140,7 @@ def test_llm_judge_spends_one_budgeted_call_and_parses_the_grade(
             request=httpx.Request("POST", url),
         )
 
-    monkeypatch.setattr(kaavali_client, "httpx", SimpleNamespace(post=post))
+    monkeypatch.setattr(httpx, "post", post)
     client = judge_client(tmp_path, hard_limit=1)
     judge = LLMJudge(client)
     verdict = judge.grade(TASK, make_episode(reply=ANSWER))
