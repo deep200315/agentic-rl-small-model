@@ -33,8 +33,8 @@ vastgpu = { path = "../00-vastgpu", editable = true }
 
 [dependency-groups]
 dev = [
-    # GPU stages (gpu/vastai.toml), run with `uv run vastgpu`; 0.8.0 is the version in use.
-    "vastgpu>=0.8.0",
+    # GPU stages (gpu/vastai.toml), run with `uv run vastgpu`; 0.9.0 is the version in use.
+    "vastgpu>=0.9.0",
     "pytest>=8.3",
     "ruff>=0.8",
     "mypy>=1.13",

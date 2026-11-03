@@ -15,7 +15,7 @@ Facts from Project 3's Kaggle runs (2026-11-03):
 - **Pitfall:** Kaggle sets `UV_SYSTEM_PYTHON`, which sends `uv pip install` to the image's Python.
   `setup.sh` unsets it, installs into its Python 3.12 venvs with an explicit `--python`, and
   stops if a venv comes out empty.
-- **vastgpu:** 0.8.0, locked (`push` ships committed code only, so commit before pushing). The smoke stage prints a
+- **vastgpu:** 0.9.0, locked (`push` ships committed code only, so commit before pushing). The smoke stage prints a
 measured GRPO step time, and `arl grpo-plan --profile kaggle-t4 --step-seconds <s>` turns it into
 hours.
 
