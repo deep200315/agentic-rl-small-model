@@ -380,6 +380,30 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     - keep eager mode;
     - a unit test, plus a GPU-host test through ART's real environment builder.
   - **Not run:** SFT, GRPO and the eval.
+- **Ninth smoke, 2026-11-04 (kernel v9, C `efb15e9`, eager vLLM, V1 runner): the V1 runner and eager mode held; the tilelang stub came back through vLLM's kernel warm-up.**
+  - **Time:** 12:12–12:20 UTC, 0.134 h; the week stood at 3.54 of 30 GPU-h after it.
+  - **The check's run:** runlog `art-check-20261104-121734-25f9`, valid, failed. Its JSON shows
+    `server_env` `VLLM_USE_V2_MODEL_RUNNER=0`.
+  - **The engine got further:**
+    - eager mode and `TRITON_ATTN` (FlashAttention 2 needs compute capability 8.0+, so vLLM
+      skipped it);
+    - memory profiling and KV-cache set-up passed (GPU 1 peak 11,717 MiB; GPU 0 2,999 MiB).
+  - **The error:** `compile_or_warm_up_model` → `kernel_warmup`
+    (`vllm/model_executor/warmup/kernel_warmup.py:46-48`) imports `minimax_m3_msa_warmup`
+    unconditionally. That imports the MiniMax-M3 model, then `fused_allreduce_gemma_rms_norm`,
+    then `allreduce_rms_fusion`, then `flashinfer.comm`. Its `cudart = CudaRTLibrary()` picked
+    `tilelang/lib/libcudart_stub.so` again (`undefined symbol: cudaDeviceReset`).
+  - **The root cause** (flashinfer 0.6.13, tilelang 0.1.9, from ART's runtime lock):
+    - flashinfer's `find_loaded_library("libcudart")` takes the first `/proc/self/maps` line
+      containing "libcudart" (`flashinfer/comm/cuda_ipc.py:43-67`), and the stub's name passes
+      its check;
+    - the module creates its handle at import (`:194`);
+    - tilelang's compiled libraries bring the stub in when ART's DeepSeek-V4 patches import
+      vLLM's tilelang kernels, on any CUDA host;
+    - loaded later, the stub maps at a lower address, so it comes first.
+  - **No switch fixes it:** tilelang's light import exists only under `python -m tilelang.autodd`
+    (`tilelang/env.py:343-347`), and vLLM's tilelang kernels need the full `@tilelang.jit`.
+  - **Not run:** SFT, GRPO and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
