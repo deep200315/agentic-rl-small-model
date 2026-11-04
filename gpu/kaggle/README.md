@@ -214,6 +214,33 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       clipped PPO surrogate this project calls GRPO.
     - Passing coroutines to `TrajectoryGroup` still works but is deprecated.
     - W&B logging is skipped without `WANDB_API_KEY` (`model.py:960`).
+- **Fourth smoke, 2026-11-04 (kernel v4, clean clones: C `9f98e08`, Kaavali `ee0d853`, vastgpu `c0b5f54`): SFT passed again; GRPO's rollout server could not see a GPU.**
+  - **Time:** 09:50–10:05 UTC, 0.257 h; the week stood at 2.90 of 30 GPU-h after it.
+  - **Setup:** ART's vLLM runtime built in 159 s; the weight copy took 52 s.
+  - **SFT** (`sft-20261104-095726-9237`, valid) matched v3:
+    - checkpointing on in 37 of 37 modules;
+    - 5.08 GiB peak reserved after step 1;
+    - step 1 took 97.9 s, and the 3 steps 214 s;
+    - loss 0.914, 0.873, 0.610.
+  - **Peak memory:** GPU 0 5,327 MiB; GPU 1 173 MiB.
+  - **GRPO** (`smoke-20261104T100349Z`, valid, failed):
+    - **What worked:** the model registered under `run_name` `smoke`, which confirms the v3 fix.
+      The run's config recorded `loss_fn` `ppo`, but no training step ran, so no loss was used.
+    - **The failure:** 86 s in, ART's vLLM runtime server on GPU 1 exited at startup.
+      Its log (`runs/smoke/art/arl-bank/models/smoke/logs/vllm-runtime.log`) shows:
+      - Triton found 0 drivers;
+      - "No CUDA runtime is found";
+      - vLLM raised "Failed to infer device type".
+    - **The driver is fine:** 580.178.04 supports CUDA 13.0, and the runtime is the cuda13 build
+      with `sm_75`.
+    - **What ART changes in that server's environment:**
+      - it sets `CUDA_VISIBLE_DEVICES=1`, which is valid (`unsloth/service.py:218-220`);
+      - it rebuilds `LD_LIBRARY_PATH` from its own venv's `nvidia/*/lib` folders and drops
+        every inherited entry containing `/nvidia/` (`art/vllm_runtime.py:341-344`).
+    - **Likely cause, not yet confirmed:** on Kaggle's GCP machines the driver's
+      `libcuda.so.1` sits under `/usr/local/nvidia/lib64`, so the runtime loses the driver. The
+      training process keeps the inherited path and sees both T4s.
+    - **Not run:** the GRPO steps and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
