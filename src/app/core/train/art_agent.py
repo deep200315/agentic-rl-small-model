@@ -43,7 +43,8 @@ class LoopCompletions:
     """ART's async client, called from an episode's worker thread.
 
     Kaavali's environment is synchronous and runs in threads; ART's client belongs to the event
-    loop. Each request is handed to that loop and waited for here."""
+    loop. Each request is handed to that loop and waited for here. Those threads must not come
+    from the loop's default pool, which the client itself needs (art_grpo.episode_pool)."""
 
     def __init__(self, completions: AsyncChatCompletions, loop: asyncio.AbstractEventLoop) -> None:
         self.completions = completions

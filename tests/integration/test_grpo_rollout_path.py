@@ -14,6 +14,7 @@ import asyncio
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -32,8 +33,13 @@ ART_REFUSAL = "Trainable Choice is missing vLLM prompt_token_ids/token_ids."
 
 
 def fake_art(*, token_ids: bool, train_error: str | None = None) -> dict[str, ModuleType]:
-    """`art` and `art.local` as `train_grpo` uses them; `calls` records what happened."""
+    """`art` and `art.local` as `train_grpo` uses them; `calls` records what happened.
+
+    Like ART, the server's watcher holds a thread of the loop's default pool while the server
+    runs (art/utils/lifecycle.py:207-208), and the client needs one from that pool to connect
+    (httpx's getaddrinfo)."""
     calls: dict[str, Any] = {"closed": 0, "requests": [], "trained": [], "loops": set()}
+    server_stopped = threading.Event()
 
     class LocalBackend:
         def __init__(self, *, path: str) -> None:
@@ -55,13 +61,15 @@ def fake_art(*, token_ids: bool, train_error: str | None = None) -> dict[str, Mo
 
         async def close(self) -> None:
             calls["closed"] += 1
+            server_stopped.set()
 
     class TrainableModel:
         def __init__(self, **kwargs: Any) -> None:
             self.kwargs = kwargs
 
         async def register(self, backend: LocalBackend) -> None:
-            pass
+            loop = asyncio.get_running_loop()
+            calls["watcher"] = loop.run_in_executor(None, server_stopped.wait)
 
         async def get_step(self) -> int:
             return 0
@@ -74,6 +82,7 @@ def fake_art(*, token_ids: bool, train_error: str | None = None) -> dict[str, Mo
 
         def openai_client(self) -> Any:
             async def create(**request: Any) -> Any:
+                await asyncio.to_thread(lambda: None)  # the connection's DNS lookup
                 calls["requests"].append(request)
                 calls["loops"].add(id(asyncio.get_running_loop()))
                 message = SimpleNamespace(content="Let me check that for you.", tool_calls=None)
@@ -166,6 +175,38 @@ def test_a_reply_without_token_ids_stops_the_first_rollout_and_closes_the_backen
 
     calls = modules["art"].calls  # type: ignore[attr-defined]
     assert calls["trained"] == [] and calls["closed"] == 1
+
+
+def test_a_step_with_more_episodes_than_the_loops_free_threads_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thirteenth smoke: 8 episodes, the loop's default pool of 8 (Kaggle's 4 CPUs) with one
+    held by ART. Episodes on that pool took the other 7 and waited for the loop, which waited
+    for a thread to connect: nothing moved for 13.6 min."""
+    modules = fake_art(token_ids=True)
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    config = grpo_config(
+        GPUProfile.KAGGLE_T4,
+        RewardKind.VERIFIABLE,
+        steps=1,
+        tasks_per_step=2,
+        group_size=4,
+        base_model="/models/merged",
+    )
+    clock = SessionClock(started_at=time.time(), stop_after_s=3600, checkpoint_every_s=600)
+
+    async def main() -> Any:
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=8))
+        training = train_grpo(
+            config, load_tasks()[:4], KeywordJudge(), "smoke", tmp_path / "runs", clock
+        )
+        return await asyncio.wait_for(training, timeout=60)
+
+    summary = asyncio.run(main())
+
+    assert summary.final is not None and summary.final.episodes == 8
+    assert modules["art"].calls["closed"] == 1  # type: ignore[attr-defined]
 
 
 def test_an_error_inside_arts_train_still_closes_the_backend(

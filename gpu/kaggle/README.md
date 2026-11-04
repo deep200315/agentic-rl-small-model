@@ -501,6 +501,39 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     - The smoke's GRPO runs groups of 4 (8 episodes a step), and it fails if no step trained.
     - Its SFT stops after 2 steps instead of 3 to pay for the larger groups inside the 25 min.
       v3, v11 and v12 each ran 3 SFT steps already. v12 used about 20 of the 25 min.
+- **Thirteenth smoke, 2026-11-04 (kernel v13, C `62118d9`): the database fix and 2-step SFT held; GRPO's first step then stalled with no request reaching vLLM until the time limit.**
+  - **Time:** 18:11–18:42 UTC, 0.514 h; the week stood at 5.07 of 30 GPU-h after it, which is
+    the smoke budget (about 5.2) less 0.13.
+  - **Records:** runlog `art-check-20261104-181836-a770`, `sft-20261104-182230-c0cf` and
+    `grpo/smoke-20261104T182720Z`, all valid; ART's server log is `logs/art-grpo/`. The kernel
+    log is `kernel-log-v13.txt`. v12's records moved to `v12/`.
+  - **Before GRPO:**
+    - The ART check passed, with the token ids.
+    - SFT ran 2 steps in 148 s (loss 0.91 → 0.87, step-1 peak 5.06 GiB).
+    - The weight copy took 62 s; it was 43 s in v12.
+  - **The failure:** the first GRPO call's gather finished 0 of 8 episodes in 13.6 min. The step
+    was then stopped at its 905 s limit (exit 124), and the eval did not run.
+    - Only 7 rollout calls began, all at 18:28:50, and none reached vLLM: its log has no request
+      line.
+    - They were cancelled at the limit after 816 s.
+  - **Why: a thread-pool deadlock.**
+    - The episodes ran on the event loop's default thread pool (`asyncio.to_thread`). That pool
+      has min(32, CPUs + 4) threads: 8 on Kaggle's 4 CPUs.
+    - ART's process watcher holds one of them while its vLLM server runs
+      (`asyncio.to_thread(process.wait)`, `art/utils/lifecycle.py:207-208`). That is also why
+      v11's process waited 300 s for a thread at exit.
+    - 7 episodes took the other 7 threads and waited on the event loop for ART's client
+      (`LoopCompletions`). The client needs a pool thread to open its connection (asyncio's
+      `getaddrinfo`), and none was left.
+    - v12's 4 episodes left threads free. week1's 48 would have stalled for certain.
+  - **Fix, now made:**
+    - Each GRPO step's episodes (and their scoring) run on their own pool, one thread per
+      episode (`art_grpo.episode_pool`), never on the loop's.
+    - A CPU test reproduces v13 against a stand-in ART: a default pool of 8, one held thread, a
+      client that needs a pool thread to connect, and 8 episodes. With the old code it stalls and
+      fails at its 60 s limit; with the fix it finishes.
+  - **Not run:** the GRPO update, the resume and the eval. A GRPO update has still not run on
+    the T4.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

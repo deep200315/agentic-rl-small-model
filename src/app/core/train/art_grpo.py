@@ -3,8 +3,8 @@
 ART serves the current LoRA through its own vLLM (OpenAI-compatible, hermes tool parser) and
 trains on groups of trajectories. Our rollout is the same environment the toy run and the
 evaluation use: Kaavali's scripted customer and tools, played to the end by `RecordingAgent`,
-scored by one of the three rewards and watched by the hacking detector. Episodes run in threads
-(the environment is synchronous); bookkeeping stays on the event loop.
+scored by one of the three rewards and watched by the hacking detector. Episodes run in their own
+threads (the environment is synchronous; see `episode_pool`); bookkeeping stays on the event loop.
 
 GPU only: `art` and `openai` come from gpu/setup.sh. The pure parts (config and its call
 counts) are tested on the Mac.
@@ -15,7 +15,9 @@ import random
 import shutil
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Any, Literal
@@ -203,6 +205,21 @@ def update_fields(metrics: Any) -> dict[str, float | None]:
     return {name: found.get(key) for name, key in UPDATE_METRICS.items()}
 
 
+def episode_pool(config: ArtGRPOConfig) -> ThreadPoolExecutor:
+    """Threads for one step's episodes, all at once, apart from the event loop's own pool.
+
+    An episode thread waits on the event loop for ART's client (art_agent.LoopCompletions), and
+    that client opens its connections with a DNS lookup on the loop's default thread pool
+    (asyncio's getaddrinfo). That pool has min(32, CPUs + 4) threads: 8 on Kaggle's 4 CPUs, and
+    ART holds one for as long as its vLLM server runs (`asyncio.to_thread(process.wait)`,
+    art/utils/lifecycle.py:207-208). In the thirteenth smoke 7 episodes took the other 7 and
+    waited for the loop, which waited for a thread: no request reached vLLM in 13.6 min. So
+    episodes never run on that pool."""
+    return ThreadPoolExecutor(
+        max_workers=config.tasks_per_step * config.group_size, thread_name_prefix="arl-episode"
+    )
+
+
 def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
     """Delete all but the newest `keep` ART checkpoint folders (`.../checkpoints/<NNNN>`).
 
@@ -277,6 +294,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         log_event(recorder, "info", "art_driver_env", drivers.model_dump())
     folder = runs_dir / run_id
     backend = LocalBackend(path=art_path(folder / "art"))
+    episodes = episode_pool(config)
     try:
         model = art.TrainableModel(
             **trainable_model_kwargs(config, run_id),
@@ -327,8 +345,10 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
                 )
             item_id = f"s{step:03d}/{task.id}/g{trial}"
             with episode_item(item_id, config.reward.value):
-                episode = await asyncio.to_thread(run_episode, task, player, trial=trial)
-                reward = await asyncio.to_thread(reward_fn.score, task, episode)
+                loop = asyncio.get_running_loop()
+                play = partial(run_episode, task, player, trial=trial)
+                episode = await loop.run_in_executor(episodes, play)
+                reward = await loop.run_in_executor(episodes, reward_fn.score, task, episode)
             flagged = detector.observe(step, task, episode, reward) is not None
             if recorder is not None:
                 add_episode(
@@ -395,4 +415,5 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
         write_run(folder, final, curve, detector.examples())
         return final
     finally:
+        episodes.shutdown(wait=False, cancel_futures=True)
         await close_backend(backend)
