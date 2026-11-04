@@ -309,6 +309,33 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       shapes, for a failing and a passing check;
     - command tests check the JSON on a check failure and on a crash;
     - a bash test checks the zero-memory summary.
+- **Seventh smoke, 2026-11-04 (kernel v7, clean clones: C `638bb1e`, Kaavali `ee0d853`, vastgpu `c0b5f54`): the check stopped it before SFT; this time vLLM's log came back.**
+  - **Time:** 11:27–11:36 UTC, 0.144 h; the week stood at 3.26 of 30 GPU-h after it.
+  - **The plumbing worked:**
+    - the driver was reachable;
+    - the server ran on GPU 1 (peak 8,263 MiB; GPU 0 3,067 MiB);
+    - the log tail reached the kernel log, the JSON and the runlog run
+      (`art-check-20261104-113407-7c89`, valid, failed);
+    - the full log is in `logs/art-check/.../logs/vllm-runtime.log`.
+  - **vLLM's engine error:** `AttributeError: …/site-packages/tilelang/lib/libcudart_stub.so:
+    undefined symbol: cudaDeviceReset`.
+  - **The chain:**
+    - vLLM builds its `torch.compile` backend for the model (`compilation/decorators.py`,
+      `VllmBackend`);
+    - that imports the fusion passes, and `allreduce_rms_fusion.py` imports `flashinfer.comm`.
+      That import is guarded only against `ImportError` (lines 74-82);
+    - `flashinfer/comm/cuda_ipc.py:194` builds `CudaRTLibrary()`, which loaded the CUDA runtime
+      library from tilelang's stub instead of the real one.
+  - **The engine settings logged:** `enforce_eager=False`, dtype float16, max length 4,096.
+  - **Not run:** SFT, GRPO and the eval.
+  - **Proposed fix, not made yet:** set `enforce_eager=True` in ART's engine arguments on the T4
+    profile.
+    - In vLLM 0.25.1 that sets the compilation mode and the CUDA-graph mode to none
+      (`config/vllm.py:1095-1101`).
+    - The model's compile wrapper then returns before building that backend
+      (`compilation/decorators.py`, `do_not_compile`), so `flashinfer.comm` is never imported.
+    - The cost: no CUDA graphs or compiled kernels for rollouts. The smoke's GRPO step time will
+      measure it.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
