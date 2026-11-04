@@ -96,6 +96,30 @@ def test_art_train_takes_the_ppo_loss_and_our_arguments() -> None:
     assert loss_fn.default == "cispo", loss_fn.default
 
 
+def test_arts_own_server_environment_keeps_the_aliased_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ART's real `_vllm_runtime_subprocess_env` drops /nvidia/ paths (the fourth smoke); with
+    the aliases the driver stays reachable. Runs on a CPU host too: no GPU is touched."""
+    runtime = gpu_library("art.vllm_runtime")
+    from app.core.train.art_env import apply_driver_aliases
+    from app.core.train.art_preflight import driver_reachable
+
+    driver = tmp_path / "usr" / "local" / "nvidia" / "lib64"
+    driver.mkdir(parents=True)
+    (driver / "libcuda.so.1").write_text("")
+    server = tmp_path / "runtime" / ".venv" / "bin" / runtime.RUNTIME_SERVER
+    server.parent.mkdir(parents=True)
+    server.write_text("")
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{driver}{os.pathsep}/usr/local/cuda/lib64")
+
+    before = runtime._vllm_runtime_subprocess_env([str(server)])["LD_LIBRARY_PATH"]
+    assert not driver_reachable(before)  # ART dropped it
+    apply_driver_aliases(alias_root=tmp_path / "aliases")  # sets os.environ, as train_grpo does
+    after = runtime._vllm_runtime_subprocess_env([str(server)])["LD_LIBRARY_PATH"]
+    assert driver_reachable(after)
+
+
 def test_art_internal_config_has_the_keys_the_trainer_sets() -> None:
     art = gpu_library("art")
     keys = set(art.dev.InternalModelConfig.__annotations__)

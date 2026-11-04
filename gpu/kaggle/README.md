@@ -241,6 +241,25 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       `libcuda.so.1` sits under `/usr/local/nvidia/lib64`, so the runtime loses the driver. The
       training process keeps the inherited path and sees both T4s.
     - **Not run:** the GRPO steps and the eval.
+  - **Fixed in code, waiting for smoke v5:**
+    - **Driver aliases:** before ART starts anything, GRPO, the eval and the check give each
+      driver folder that ART would drop (one holding `libcuda.so.1` or `libnvidia-ml.so.1`) an
+      alias symlink under `/tmp/arl-driver-libs`, at the front of `LD_LIBRARY_PATH`. ART's own
+      copy of the environment then keeps it, and ART itself is not patched
+      (`src/app/core/train/art_env.py`).
+    - **Fail-fast check:** `arl art-runtime-check` now runs first in the smoke, week1 and week2.
+      - It logs the `LD_LIBRARY_PATH` ART will hand its server (from ART's own builder) and
+        whether `libcuda.so.1` is reachable there or in `ldconfig`. If neither, it stops in seconds.
+      - It then registers a model as `train_grpo` does: same profile, so the same GPU split, and
+        the same internal config. That starts the server.
+      - It asks for a few tokens through ART's client, then closes the backend, which stops the
+        server.
+      - The result goes to `logs/art-runtime-check.json`.
+    - **Checked against ART 0.5.23's real `_vllm_runtime_subprocess_env`** in a throwaway
+      environment:
+      - without the aliases, the server's path loses the driver;
+      - with them, `libcuda.so.1` is reachable;
+      - `tests/gpu` repeats this on the GPU host and in the CPU check.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

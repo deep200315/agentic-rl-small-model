@@ -1,5 +1,6 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -231,6 +232,32 @@ def merge_sft_cmd(
         max_length=config.max_length,
     )
     typer.echo(f"merged model: {merged}")
+
+
+@app.command("art-runtime-check")
+def art_runtime_check_cmd(
+    profile: ProfileOpt = GPUProfile.A100,
+    reward: RewardOpt = RewardKind.VERIFIABLE,
+    base_model: BaseOpt = "Qwen/Qwen3-4B-Instruct-2507",
+    workdir: Annotated[Path, typer.Option(help="ART's scratch folder")] = Path(
+        "/tmp/arl-art-check"
+    ),
+    out: Annotated[Path | None, typer.Option(help="Also write the result as JSON")] = None,
+) -> None:
+    """GPU: start ART's rollout server as GRPO will, get a few tokens, stop it. Run it first."""
+    from app.core.train.art_preflight import run_check
+
+    def report(event: str, **fields: object) -> None:
+        typer.echo(json.dumps({"event": event, **fields}, default=str))
+
+    config = grpo_config(profile, reward, base_model=base_model)
+    result = run_check(config, workdir, report)
+    report("art_runtime_check", **result.model_dump(exclude={"drivers"}))
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    if not result.ok:
+        _fail(f"ART's rollout server failed its check: {result.error}")
 
 
 @app.command("train-grpo")

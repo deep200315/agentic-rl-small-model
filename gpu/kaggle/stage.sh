@@ -6,7 +6,8 @@
 #                                            the SFT text and its response-only masking with the
 #                                            real tokenizer, ART's vLLM runtime (built by setup),
 #                                            the judge's and ART's vLLM arguments
-#   bash gpu/kaggle/stage.sh smoke           GPU checks, 3 SFT steps and the merge, GRPO 1 step then
+#   bash gpu/kaggle/stage.sh smoke           ART's rollout server started and stopped first, GPU
+#                                            checks, 3 SFT steps and the merge, GRPO 1 step then
 #                                            resumed to 2, a 2-task eval; hard limit 25 min
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
 #   bash gpu/kaggle/stage.sh grpo REWARD     verifiable (week 1: rollouts on GPU 1) | judge | mix
@@ -224,6 +225,13 @@ evaluate() { # reward [--baseline]
   mkdir -p "$RESULTS/done" && touch "$marker"
 }
 
+art_check() { # reward logs-dir: ART's rollout server started exactly as GRPO will start it, a
+  # few tokens, stopped (src/app/core/train/art_preflight.py). First, so a server that cannot
+  # start (the fourth smoke) costs a model load, not SFT.
+  bounded "$TRAIN_ARL" art-runtime-check "${PROFILE[@]}" --reward "$1" --base-model "$BASE_MODEL" \
+    --workdir /tmp/arl-art-check --out "$2/art-runtime-check.json"
+}
+
 judge_args() { # the judge's `vllm serve` arguments, one per line (judge, and the CPU check)
   # shellcheck disable=SC2086 # JUDGE_FLAGS is a list of flags
   printf '%s\n' "$JUDGE_MODEL" --host 127.0.0.1 --port 8102 --served-model-name judge \
@@ -246,7 +254,7 @@ judge() {
 
 stage="${1:-}"
 [[ "$stage" =~ ^(cpucheck|smoke|sft|grpo|judge|eval|week1|week2|stop)$ ]] || {
-  sed -n '2,31p' "$0"
+  sed -n '2,32p' "$0"
   exit 2
 }
 echo "base model: $BASE_MODEL; results: $RESULTS; resume from: ${RESUME_FROM:-nothing}"
@@ -293,6 +301,7 @@ case "$stage" in
     sampler="$(sample_memory "$SMOKE/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$SMOKE/logs"' EXIT
     BASE_MODEL="$(local_copy "$BASE_MODEL")"
+    art_check verifiable "$SMOKE/logs"
     # With the base model's tokenizer, the gpu tests also check the SFT data's chat template.
     HF_HUB_OFFLINE=1 ARL_TEST_BASE_MODEL="$BASE_MODEL" bounded "$VENVS/train/bin/python" -m pytest \
       tests/gpu -q -rA -p no:cacheprovider
@@ -329,6 +338,7 @@ case "$stage" in
     sampler="$(sample_memory "$RESULTS/logs")"
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
     BASE_MODEL="$(local_copy "$BASE_MODEL")"
+    enough_time 30 && art_check verifiable "$RESULTS/logs"
     enough_time 45 && sft
     enough_time 30 && grpo verifiable
     finished verifiable || exit 0 # stopped for the session limit; the next session resumes
@@ -345,6 +355,7 @@ case "$stage" in
     trap 'kill "$sampler" 2>/dev/null; peak_memory "$RESULTS/logs"' EXIT
     BASE_MODEL="$(local_copy "$BASE_MODEL")"
     curl -sf http://127.0.0.1:8102/v1/models >/dev/null || judge
+    enough_time 30 && art_check judge "$RESULTS/logs" # shared: trainer and server on GPU 0
     for reward in judge mix; do
       enough_time 30 && grpo "$reward"
       finished "$reward" || exit 0

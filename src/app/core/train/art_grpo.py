@@ -30,6 +30,7 @@ from app.core.rewards.reward import make_reward
 from app.core.run_files import RUN_FILE, read_run, write_run
 from app.core.runlog_io import LoggedAgent, Recorder, add_episode, episode_item, log_step
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, openai_tools
+from app.core.train.art_env import apply_driver_aliases
 from app.core.train.session import SessionClock
 from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, RunKind, RunSummary
@@ -203,10 +204,13 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     stopped and the next session resumes it. With a recorder: every rollout step and judge call
     is a call record, every episode an item (`s<step>/<task>/g<n>`), every step a `train_step`
     line in the run log (with its duration)."""
+    drivers = apply_driver_aliases()  # before ART starts its rollout server; see art_env.py
     import art
     from art.local import LocalBackend
     from openai import OpenAI
 
+    if recorder is not None:
+        recorder.run.log("info", "art_driver_env", **drivers.model_dump())
     folder = runs_dir / run_id
     backend = LocalBackend(path=str(folder / "art"))
     model = art.TrainableModel(

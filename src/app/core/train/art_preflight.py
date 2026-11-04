@@ -1,0 +1,149 @@
+"""Fail fast: start ART's vLLM rollout server exactly as GRPO does, before anything is trained.
+
+The fourth Kaggle smoke spent 12 minutes on setup and SFT before ART's rollout server failed
+to see its GPU. This check runs first in the stages. It:
+1. applies the driver aliases (art_env.py), as `train_grpo` does;
+2. computes the environment ART will hand its server (ART's own `_vllm_runtime_subprocess_env`)
+   and stops at once if no driver library is reachable from it;
+3. registers a model with ART the way `train_grpo` does: the same profile, so the same GPU
+   split and CUDA_VISIBLE_DEVICES, and the same internal config. That starts the server;
+4. asks the server for a few tokens through ART's own client;
+5. closes the backend, which stops the server.
+A failure costs the model load and nothing else.
+"""
+
+import asyncio
+import os
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict
+
+from app.core.train.art_env import DRIVER_LIBS, DriverAliases, apply_driver_aliases
+from app.core.train.art_grpo import ArtGRPOConfig, internal_config, trainable_model_kwargs
+
+RUN_NAME = "preflight"
+PROMPT = "Reply with the single word: ready."
+# ART waits up to 20 min for its server by default (ART_DEDICATED_VLLM_TIMEOUT); a check that
+# should take two minutes gives up sooner.
+SERVER_TIMEOUT_S = 600
+
+
+class RuntimeCheck(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    reward: str
+    gpu_mode: str
+    inference_gpus: str  # CUDA_VISIBLE_DEVICES ART gives the server
+    drivers: DriverAliases
+    art_ld_library_path: str | None  # what ART hands its server (None: not computed)
+    driver_reachable: bool | None
+    libcuda_in_ldconfig: bool
+    ready_seconds: float | None = None
+    reply: str | None = None
+    completion_tokens: int | None = None
+    error: str | None = None
+
+
+def inference_gpus(config: ArtGRPOConfig) -> str:
+    """CUDA_VISIBLE_DEVICES of ART's server: GPU 1 when dedicated, else the training GPU's view."""
+    ids = internal_config(config).get("inference_gpu_ids")
+    return ",".join(str(i) for i in ids) if ids else os.environ.get("CUDA_VISIBLE_DEVICES", "0")
+
+
+def driver_reachable(ld_library_path: str, has_file: Callable[[Path], bool] = Path.exists) -> bool:
+    """Whether libcuda.so.1 is in one of these LD_LIBRARY_PATH entries."""
+    return any(
+        has_file(Path(entry) / DRIVER_LIBS[0])
+        for entry in ld_library_path.split(os.pathsep)
+        if entry
+    )
+
+
+def _libcuda_in_ldconfig() -> bool:
+    try:
+        cache = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True, check=False)
+    except OSError:
+        return False
+    return DRIVER_LIBS[0] in cache.stdout
+
+
+def _art_server_ld_library_path() -> str | None:  # pragma: no cover - needs ART
+    """LD_LIBRARY_PATH as ART will hand it to its server, from ART's own (private) builder."""
+    from art.vllm_runtime import _vllm_runtime_subprocess_env, ensure_vllm_runtime
+
+    runtime_bin = ensure_vllm_runtime()  # setup.sh built it; this finds it in the cache
+    env = _vllm_runtime_subprocess_env([str(runtime_bin)])
+    return str(env.get("LD_LIBRARY_PATH", ""))
+
+
+async def check_rollout_runtime(  # pragma: no cover - needs a GPU and ART
+    config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]
+) -> RuntimeCheck:
+    drivers = apply_driver_aliases()
+    os.environ.setdefault("ART_DEDICATED_VLLM_TIMEOUT", str(SERVER_TIMEOUT_S))
+    import art
+    from art.local import LocalBackend
+
+    art_ld = _art_server_ld_library_path()
+    in_cache = _libcuda_in_ldconfig()
+    reachable = driver_reachable(art_ld) if art_ld is not None else None
+    base = {
+        "reward": config.reward.value,
+        "gpu_mode": config.gpu_mode,
+        "inference_gpus": inference_gpus(config),
+        "drivers": drivers,
+        "art_ld_library_path": art_ld,
+        "driver_reachable": reachable,
+        "libcuda_in_ldconfig": in_cache,
+    }
+    report(
+        "art_runtime_env",
+        **{k: v for k, v in base.items() if k != "drivers"},
+        **drivers.model_dump(),
+    )
+    if reachable is False and not in_cache:
+        return RuntimeCheck(
+            ok=False,
+            **base,
+            error="no libcuda.so.1 on the LD_LIBRARY_PATH ART hands its server, nor in ldconfig",
+        )
+    started = time.monotonic()
+    backend = LocalBackend(path=str(workdir / "art"))
+    try:
+        model = art.TrainableModel(
+            **trainable_model_kwargs(config, RUN_NAME),
+            _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
+        )
+        await model.register(backend)  # starts the server, as in train_grpo
+        ready = time.monotonic() - started
+        report("art_runtime_ready", seconds=round(ready, 1))
+        reply = await model.openai_client().chat.completions.create(
+            model=model.get_inference_name(),
+            messages=[{"role": "user", "content": PROMPT}],
+            max_tokens=8,
+            temperature=0,
+        )
+        text = reply.choices[0].message.content or ""
+        tokens = reply.usage.completion_tokens if reply.usage else 0
+    except Exception as exc:
+        return RuntimeCheck(ok=False, **base, error=f"{type(exc).__name__}: {exc}")
+    finally:
+        await backend.close()  # stops the server (LocalBackend._close_local_backend)
+    return RuntimeCheck(
+        ok=tokens > 0,
+        **base,
+        ready_seconds=round(ready, 1),
+        reply=text,
+        completion_tokens=tokens,
+        error=None if tokens > 0 else "the server answered with no tokens",
+    )
+
+
+def run_check(  # pragma: no cover - needs a GPU and ART
+    config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]
+) -> RuntimeCheck:
+    return asyncio.run(check_rollout_runtime(config, workdir, report))
