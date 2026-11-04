@@ -4,9 +4,10 @@ Every experiment path opens a run with `open_run` and makes its model calls thro
 wrappers, so each call, real or fake, is one record in `calls.jsonl`:
 
 - `LoggedChatClient` wraps Kaavali's budgeted client, which every real call goes through (the
-  frontier or trained agent, the LLM judge, the LLM customer). A call's `ledger_seq` is read
-  from the ledger after the call, so real-call records equal the ledger delta even when a call
-  fails; a call the budget refuses before sending is not a model call and is not recorded.
+  frontier or trained agent, the LLM judge, the LLM customer). A call's `ledger_seq` is the
+  number of the ledger entry Kaavali reserved for that very call, so real-call records equal
+  the ledger delta even when a call fails or other threads call at the same time; a call the
+  budget refuses before sending is not a model call and is not recorded.
 - `LoggedAgent` wraps an agent that answers in process (Kaavali's scripted agent, the toy
   policy, the trainer's own vLLM): real=False for fakes, and never on the ledger.
 
@@ -204,12 +205,13 @@ class LoggedChatClient(ChatClient):
     ) -> AgentReply:
         catcher = _RequestIdCatcher(record)
         self._catchers.current = catcher
+        self._catchers.index = index  # this call's own ledger entry, reserved before sending
         reply: AgentReply = super()._send(path, body, headers, index, catcher)
         return reply
 
     def chat(self, messages: Sequence[Message], *, purpose: str, **kwargs: Any) -> AgentReply:
         self._catchers.current = None
-        before = self.budget.load().calls_used
+        self._catchers.index = None
         started_at, t0 = datetime.now(UTC), time.perf_counter()
         reply: AgentReply | None = None
         error: BaseException | None = None
@@ -229,11 +231,14 @@ class LoggedChatClient(ChatClient):
             error = exc
             raise
         finally:
-            ledger = self.budget.load()
-            sent = ledger.calls_used > before  # the budget refused nothing: a request went out
-            if sent and ledger.entries[-1].status is not None:
-                status = ledger.entries[-1].status  # also set when a 401/403/429 stopped it
-            after = ledger.calls_used
+            # Not the ledger's count before and after: with episodes evaluated at once, other
+            # threads' calls land in between (the 8-at-a-time eval test caught repeated seqs).
+            index: int | None = self._catchers.index
+            sent = index is not None  # the budget refused nothing: a request went out
+            if index is not None:
+                entry_status = self.budget.load().entries[index].status
+                if entry_status is not None:
+                    status = entry_status  # also set when a 401/403/429 stopped it
             if sent or not isinstance(error, BudgetExceededError):
                 self.recorder.record_call(
                     role=purpose,
@@ -247,7 +252,7 @@ class LoggedChatClient(ChatClient):
                     http_status=status,
                     error=error,
                     error_message=message,
-                    ledger_seq=after if sent else None,
+                    ledger_seq=index + 1 if index is not None else None,
                     request_id=getattr(self._catchers.current, "request_id", None),
                 )
 

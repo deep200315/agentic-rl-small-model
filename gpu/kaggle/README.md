@@ -51,7 +51,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
 | `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- ART's own vLLM runtime: setup builds it (ART 0.5.23 keeps vLLM out of the training venv), and the check confirms its torch has T4 `sm_75` kernels;<br>- the judge's `vllm serve` line, and ART's engine arguments in that runtime, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
 | `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 2 SFT steps and the merge, GRPO 1 step then resumed to 2 (2 tasks × groups of 4; fails if ART trained in neither step), a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
-| `week1` | `setup.sh`, then `stage.sh week1` | **≈ 12–22 h: two or three sessions** (projected from smoke v14) | SFT about 0.2 h (9 steps); GRPO verifiable 7–17 h (40 steps of 48 episodes, about 10–25 min a step); two evaluations about 5 h (240 episodes, one at a time, about 75 s each). Each session stops itself at 10.5 h; `week1-resume` continues |
+| `week1` | `setup.sh`, then `stage.sh week1` | **≈ 10–20 h: two or three sessions** (projected from smoke v14); session 1 capped at 11.5 h | SFT about 0.2 h (9 steps); GRPO verifiable 7–17 h (40 steps of 48 episodes, about 10–25 min a step). GRPO stops 1.75 h before the session's own 10.5 h stop (`EVAL_RESERVE_HOURS`), so every session ends with an eval of its newest checkpoint (the step count in its label) and, once, the SFT-only baseline: 120 episodes each, 8 at a time, about 40 min each (projected). `week1-resume` continues |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
 | `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |
 | `week2-resume` | the same, from week2's output | the rest | only if week2 stopped for the session limit |
@@ -116,11 +116,13 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   `ARL_HARD_LIMIT` in the cumulative ledger `$ARL_RESULTS/llm_ledger.json`.
   - Caps: each evaluation at most 2,160 calls (about 492 expected); the judge and mix runs 1,920
     judge calls each.
-  - `week1` defaults the limit to 4,320: two evaluations.
+  - `week1` defaults the limit to 4,320: two evaluations at their most. Session 1 spends about
+    984 expected (its newest checkpoint and the baseline); an eval after a resume uses what is
+    left and stops at the cap if it runs out.
   - `week2` defaults it to 12,480: week 1's 4,320 plus 2 × 1,920 plus two more evaluations.
   - Single stages need `ARL_HARD_LIMIT` set by hand.
-  - These calls cost Kaggle hours, not money. The budget that matters is GPU_PLAN.md's 8 h and
-    12 h.
+  - These calls cost Kaggle hours, not money. The budget that matters is GPU_PLAN.md's hours
+    for C (revised 2026-11-04 from smoke v14).
 - **Judge (approved):** `Qwen/Qwen3-8B-AWQ`, downloaded on Kaggle only.
 - **Cost:** Kaggle hours are free, so cost per resolved ticket uses the owner's reference rate:
   vast.ai's on-demand L4 24GB median, **$0.42/h** ("vast.ai on-demand median, L4, VASTAI.md live
@@ -556,6 +558,10 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     8 episodes at once. Calls took 3.4–81.4 s (mean 17–24 s).
   - **What it does not show:** a full step's 48 episodes, a step with many trainable groups, and
     120-episode evaluations. Those times are projections (the week1 row above).
+  - **Found after the pull:** all 74 rollout call records had no episode id. The episodes'
+    own thread pool (v13's fix) did not carry the runlog's current item, a context variable,
+    into its threads. Fixed (`art_grpo.in_thread` runs each episode in a copy of the context),
+    with a test that fails without it.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

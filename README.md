@@ -329,9 +329,11 @@ ARL_FRONTIER_DEPLOYMENT=<deployment> ARL_HARD_LIMIT=<agreed> uv run arl eval --a
 The primary plan is **Kaggle's free 2× T4** ([gpu/kaggle/README.md](gpu/kaggle/README.md)).
 
 - **Precision and model:** fp16 (a T4 has no bf16), with Unsloth 4-bit LoRA on Qwen3-4B.
-- **Week 1 (8 h):** SFT and GRPO with the verifiable reward. The rollout server runs on the second
-  T4.
-- **Week 2 (~12 h):** the judge and mix runs, with Qwen3-8B-AWQ as judge on the second T4.
+- **Week 1 (about 10–20 h over two or three sessions, projected from smoke v14):** SFT and GRPO
+  with the verifiable reward. The rollout server runs on the second T4. Each session ends with an
+  eval of the newest checkpoint (its step count in the label), 8 episodes at a time.
+- **Week 2 (at least twice week 1's GRPO time):** the judge and mix runs, with Qwen3-8B-AWQ as
+  judge on the second T4.
 - **Sessions:** every long step saves a checkpoint at least every 30 min and stops itself before
   10.5 h. Running the same command in the next session resumes it.
 - **Logs:** each session writes runlog records of every rollout, judge call, episode and step.
@@ -463,7 +465,7 @@ The tests live in one folder per marker (ENGINEERING.md §12); the marker comes 
 | marker | folder | what | tests |
 | --- | --- | --- | ---: |
 | unit | `tests/unit/` | one piece in process, including every eval metric on hand-checked examples | 145 |
-| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary, reading git checkouts (the gate's Kaavali pin), the Kaggle stage functions (weight copy, step caps), the ART check and GRPO's rollout path against a stand-in ART | 74 |
+| integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary, reading git checkouts (the gate's Kaavali pin), the Kaggle stage functions (weight copy, step caps), the ART check and GRPO's rollout path against a stand-in ART, the evaluation 8 episodes at a time | 83 |
 | e2e | `tests/e2e/` | the `arl` command line end to end, including the experiment logs it leaves | 29 |
 | live | `tests/live/` | real Azure calls; only with `--live`, never in `make test` | 2 |
 | gpu | `tests/gpu/` | the ART and TRL names the GPU stages use; skipped without CUDA | 3 |

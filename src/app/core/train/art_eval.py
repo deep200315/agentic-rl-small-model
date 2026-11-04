@@ -29,6 +29,11 @@ from app.schemas.episode import Episode
 
 # Every number from a 4-bit model says so (Kaggle runs train and serve a 4-bit base).
 BITS = {True: ", 4-bit", False: ""}
+# Episodes at once on ART's server. One at a time, the fourteenth smoke's eval took about 75 s an
+# episode (vLLM generated about 10 tokens/s for one request on the T4), so 240 episodes would
+# take about 5 h. Its KV cache held 23,904 tokens: about 11 conversations of 2k tokens, so 8
+# leaves headroom. The episodes and every number computed from them are the same in any order.
+EVAL_CONCURRENCY = 8
 
 
 async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
@@ -66,7 +71,13 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
         label = f"{name} (step {step}{BITS[config.load_in_4bit]})"
         agent = OpenAICompatAgent(chat_client(endpoint, settings, recorder, "art-vllm"), label)
         episodes, wall = await asyncio.to_thread(
-            evaluate, tasks, lambda t, k: agent, trials=trials, recorder=recorder, arm=label
+            evaluate,
+            tasks,
+            lambda t, k: agent,
+            trials=trials,
+            recorder=recorder,
+            arm=label,
+            concurrency=EVAL_CONCURRENCY,
         )
         return episodes, wall, label, step
     finally:

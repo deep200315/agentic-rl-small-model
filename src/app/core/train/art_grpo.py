@@ -11,10 +11,11 @@ counts) are tested on the Mac.
 """
 
 import asyncio
+import contextvars
 import random
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial
@@ -220,6 +221,16 @@ def episode_pool(config: ArtGRPOConfig) -> ThreadPoolExecutor:
     )
 
 
+async def in_thread[T](pool: ThreadPoolExecutor, work: Callable[[], T]) -> T:
+    """`work` on `pool`, in a copy of this task's context, as `asyncio.to_thread` would do.
+
+    The runlog's current episode (`runlog_io.CURRENT_ITEM`) is a context variable, and
+    `run_in_executor` alone does not carry it into the thread: the fourteenth smoke's 74 rollout
+    call records lost their episode ids."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(pool, context.run, work)
+
+
 def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
     """Delete all but the newest `keep` ART checkpoint folders (`.../checkpoints/<NNNN>`).
 
@@ -345,10 +356,8 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
                 )
             item_id = f"s{step:03d}/{task.id}/g{trial}"
             with episode_item(item_id, config.reward.value):
-                loop = asyncio.get_running_loop()
-                play = partial(run_episode, task, player, trial=trial)
-                episode = await loop.run_in_executor(episodes, play)
-                reward = await loop.run_in_executor(episodes, reward_fn.score, task, episode)
+                episode = await in_thread(episodes, partial(run_episode, task, player, trial=trial))
+                reward = await in_thread(episodes, partial(reward_fn.score, task, episode))
             flagged = detector.observe(step, task, episode, reward) is not None
             if recorder is not None:
                 add_episode(

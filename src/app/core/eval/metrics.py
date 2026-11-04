@@ -1,10 +1,13 @@
 """Task success, pass^k (Kaavali's tau-bench estimator) and cost per resolved ticket."""
 
+import contextvars
 import random
 import time
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from math import comb, exp, lgamma, log
 from statistics import fmean
 
@@ -192,30 +195,56 @@ def evaluate(
     make_customer: CustomerFactory | None = None,
     recorder: Recorder | None = None,
     arm: str = "",
+    concurrency: int = 1,
 ) -> tuple[list[Episode], float]:
     """`trials` episodes of every task, each with a fresh agent and bank. Returns wall seconds.
 
     With a recorder, every episode is one item record (`<task id>/t<trial>`), and the calls it
-    makes are tagged with that item.
+    makes are tagged with that item. With `concurrency` > 1, that many episodes run at once in
+    threads (a model server batches them); the episodes and item records still come back in
+    the order one at a time would give, so every number computed from them is the same.
     """
+    if concurrency < 1:
+        raise ValueError(f"concurrency must be at least 1, not {concurrency}")
     start = time.perf_counter()
+    jobs = [(task, trial) for task in tasks for trial in range(trials)]
+
+    def play(task: Task, trial: int) -> Episode:
+        with episode_item(f"{task.id}/t{trial}", arm):
+            return run_episode(
+                task,
+                make_agent(task, trial),
+                trial=trial,
+                customer=make_customer(task) if make_customer else None,
+                max_turns=MAX_CUSTOMER_TURNS,
+                max_agent_steps=MAX_AGENT_STEPS,
+            )
+
+    pool = ThreadPoolExecutor(concurrency, "arl-eval") if concurrency > 1 else None
+    results: Iterator[Episode]
+    if pool is None:
+        results = (play(task, trial) for task, trial in jobs)  # one at a time, as they are read
+    else:  # each in a copy of this context, so its calls are tagged with its own item
+        futures = [
+            pool.submit(contextvars.copy_context().run, partial(play, task, trial))
+            for task, trial in jobs
+        ]
+        results = (future.result() for future in futures)
     episodes = []
-    for task in tasks:
-        for trial in range(trials):
-            item_id = f"{task.id}/t{trial}"
-            with episode_item(item_id, arm):
-                episode = run_episode(
-                    task,
-                    make_agent(task, trial),
-                    trial=trial,
-                    customer=make_customer(task) if make_customer else None,
-                    max_turns=MAX_CUSTOMER_TURNS,
-                    max_agent_steps=MAX_AGENT_STEPS,
-                )
+    try:
+        for (task, trial), episode in zip(jobs, results, strict=True):
             if recorder is not None:
                 reward = VerifiableReward().score(task, episode)
                 add_episode(
-                    recorder, item_id=item_id, arm=arm, task=task, episode=episode, reward=reward
+                    recorder,
+                    item_id=f"{task.id}/t{trial}",
+                    arm=arm,
+                    task=task,
+                    episode=episode,
+                    reward=reward,
                 )
             episodes.append(episode)
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)  # after an error: no new episodes start
     return episodes, time.perf_counter() - start

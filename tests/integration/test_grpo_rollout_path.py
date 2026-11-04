@@ -21,10 +21,13 @@ from typing import Any
 
 import pytest
 
+from app.core.env.environment import run_episode
 from app.core.env.kaavali import load_tasks
 from app.core.rewards.judge import KeywordJudge
+from app.core.runlog_io import CURRENT_ITEM
+from app.core.train import art_grpo
 from app.core.train.art_agent import LoopCompletions
-from app.core.train.art_grpo import close_backend, train_grpo
+from app.core.train.art_grpo import close_backend, step_batch, train_grpo
 from app.core.train.profiles import GPUProfile, grpo_config
 from app.core.train.session import SessionClock
 from app.schemas.reward import RewardKind
@@ -207,6 +210,26 @@ def test_a_step_with_more_episodes_than_the_loops_free_threads_still_runs(
 
     assert summary.final is not None and summary.final.episodes == 8
     assert modules["art"].calls["closed"] == 1  # type: ignore[attr-defined]
+
+
+def test_each_episode_thread_knows_its_own_episode_for_the_call_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fourteenth smoke's rollout calls were recorded without their episode ids: the item is
+    a context variable, and the episodes' own thread pool did not carry it."""
+    seen: list[tuple[str, str] | None] = []
+
+    def recording_run_episode(task: Any, agent: Any, *, trial: int) -> Any:
+        seen.append(CURRENT_ITEM.get())
+        return run_episode(task, agent, trial=trial)
+
+    monkeypatch.setattr(art_grpo, "run_episode", recording_run_episode)
+    run(tmp_path, monkeypatch, fake_art(token_ids=True))
+
+    batch = step_batch(load_tasks()[:4], seed=0, step=0, k=2)  # what run() trains on
+    expected = sorted((f"s000/{task.id}/g{g}", "verifiable") for task in batch for g in (0, 1))
+    assert None not in seen
+    assert sorted(item for item in seen if item is not None) == expected
 
 
 def test_an_error_inside_arts_train_still_closes_the_backend(

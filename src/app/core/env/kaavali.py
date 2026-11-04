@@ -10,6 +10,10 @@ from importlib.metadata import version
 from pathlib import Path
 
 import kaavali.env
+
+# Not in Kaavali's facade: the type of what CallBudget.load returns, which the thread-safe budget
+# (app/core/eval/client.py) overrides. It lives where the facade's CallBudget comes from.
+from kaavali.core.llm.budget import Ledger
 from kaavali.env import (
     NO_RAILS,
     READ_ONLY_TOOLS,
@@ -67,6 +71,7 @@ __all__ = [
     "GitCheckout",
     "LLMCustomer",
     "LanguageMode",
+    "Ledger",
     "Message",
     "OpenAICompatAgent",
     "Provenance",

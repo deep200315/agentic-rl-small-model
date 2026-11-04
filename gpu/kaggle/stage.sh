@@ -220,10 +220,27 @@ grpo() { # reward
   bounded "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward "$1" "${judge[@]}" --base-model "$MERGED"
 }
 
-evaluate() { # reward [--baseline]
+steps_done() { # reward: the GRPO steps its run has finished (one curve line per step)
+  local curve="$RESULTS/runs/grpo-$1/curve.jsonl"
+  if [[ -f "$curve" ]]; then grep -c . "$curve" || true; else echo 0; fi
+}
+reserve_hours() { # hours: the session's stop, that much earlier (for a step that must leave time)
+  awk -v stop="${ARL_SESSION_STOP_HOURS:-10.5}" -v keep="$1" 'BEGIN { print stop - keep }'
+}
+evaluate() { # reward [--baseline]: the run's newest checkpoint, finished or not, or SFT only
+  # A trained eval is done once per step count (the eval's label states the step), so a session
+  # that stopped GRPO early still ends with a result, and a resumed one evaluates again.
   local marker="$RESULTS/done/eval-$1${2:-}"
+  if [[ -z "${2:-}" ]]; then
+    local steps
+    steps="$(steps_done "$1")"
+    if ((steps == 0)); then
+      echo "no grpo $1 step yet: nothing trained to evaluate"
+      return 0
+    fi
+    marker="$RESULTS/done/eval-$1-step$steps"
+  fi
   [[ -e "$marker" ]] && return 0
-  finished "$1" || die "the grpo $1 run has not finished"
   merged
   bounded "$TRAIN_ARL" eval-trained "${PROFILE[@]}" --reward "$1" --base-model "$MERGED" ${2:+"$2"}
   mkdir -p "$RESULTS/done" && touch "$marker"
@@ -358,7 +375,9 @@ case "$stage" in
     ;;
   week1)
     # Approved caps (2026-11-03), on the cumulative ledger in $RESULTS: two evaluations of at
-    # most 2,160 calls each (30 tasks x 4 trials x 18 calls).
+    # most 2,160 calls each (30 tasks x 4 trials x 18 calls). Session 1 spends them on its
+    # newest checkpoint and the baseline; an eval after a resume fits only in what they left
+    # unused, and stops at the cap otherwise (raising it is the owner's call).
     export ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-4320}"
     restore
     preflight
@@ -367,10 +386,14 @@ case "$stage" in
     BASE_MODEL="$(local_copy "$BASE_MODEL")"
     enough_time 30 && art_check verifiable "$RESULTS/logs"
     enough_time 45 && sft
-    enough_time 30 && grpo verifiable
-    finished verifiable || exit 0 # stopped for the session limit; the next session resumes
-    enough_time 30 && evaluate verifiable
-    enough_time 30 && evaluate verifiable --baseline
+    # Every session ends with a result: GRPO stops EVAL_RESERVE_HOURS before the session's own
+    # stop, which leaves time to evaluate its newest checkpoint (8 episodes at a time, about
+    # 40 min) and, once, the SFT-only baseline. A run not finished resumes in the next session.
+    grpo_stop="$(reserve_hours "${EVAL_RESERVE_HOURS:-1.75}")"
+    ARL_SESSION_STOP_HOURS="$grpo_stop" enough_time 30 &&
+      ARL_SESSION_STOP_HOURS="$grpo_stop" grpo verifiable
+    enough_time 50 && evaluate verifiable
+    enough_time 50 && evaluate verifiable --baseline
     ;;
   week2)
     # Week 1's 4,320, plus 1,920 judge calls for each of the judge and mix runs and two more

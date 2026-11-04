@@ -225,3 +225,68 @@ def test_one_step_that_trained_is_enough_and_each_step_is_reported(tmp_path: Pat
         "GRPO step 0: 150.5 s, 8 episodes (a full step has 48), 0.0 groups trained, loss null",
         "GRPO step 1: 171.0 s, 8 episodes (a full step has 48), 1.0 groups trained, loss 0.031",
     ]
+
+
+def test_week1s_grpo_stops_early_enough_to_leave_time_for_the_evaluations(tmp_path: Path) -> None:
+    """GRPO in week1 sees the session's stop moved EVAL_RESERVE_HOURS earlier, in every command
+    it runs, and the evaluations after it see the session's own stop."""
+    week1 = re.search(r"^  week1\)$.*?^    ;;$", STAGE.read_text(), re.MULTILINE | re.DOTALL)
+    assert week1 and "finished verifiable || exit 0" not in week1.group(0)
+    lines = week1.group(0).splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip().startswith("grpo_stop="))
+    schedule = "\n".join(lines[start : start + 5])
+    stubs = """enough_time() { echo "time check against ${ARL_SESSION_STOP_HOURS:-10.5}"; }
+grpo() { sh -c 'echo "grpo $0 stops at $ARL_SESSION_STOP_HOURS"' "$1"; }
+evaluate() { sh -c 'echo "eval $0 $1 stops at ${ARL_SESSION_STOP_HOURS:-10.5}"' "$@"; }
+"""
+    script = f"set -euo pipefail\n{functions('reserve_hours')}\n{stubs}{schedule}"
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == [
+        "time check against 8.75",
+        "grpo verifiable stops at 8.75",
+        "time check against 10.5",
+        "eval verifiable  stops at 10.5",
+        "time check against 10.5",
+        "eval verifiable --baseline stops at 10.5",
+    ]
+
+
+def evaluate_in(tmp_path: Path, steps: int | None, *calls: str) -> list[str]:
+    """`evaluate` calls in one stage session, on a GRPO run with `steps` curve lines."""
+    results = tmp_path / "results"
+    if steps is not None:
+        run = results / "runs" / "grpo-verifiable"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "curve.jsonl").write_text("".join(f'{{"step": {i}}}\n' for i in range(steps)))
+    train_arl = tmp_path / "train-arl"
+    train_arl.write_text(f'#!/bin/sh\necho "$*" >> {tmp_path / "evals"}\n')
+    train_arl.chmod(0o755)
+    body = f"""RESULTS={results}
+TRAIN_ARL={train_arl}
+MERGED=/tmp/merged
+PROFILE=(--profile kaggle-t4)
+merged() {{ :; }}
+{functions("steps_done", "evaluate")}
+{chr(10).join(calls)}
+"""
+    result = bash(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    done = tmp_path / "evals"
+    return done.read_text().splitlines() if done.exists() else [result.stdout.strip()]
+
+
+def test_an_unfinished_run_is_evaluated_once_per_step_count(tmp_path: Path) -> None:
+    trained = "eval-trained --profile kaggle-t4 --reward verifiable --base-model /tmp/merged"
+    assert evaluate_in(tmp_path, 3, "evaluate verifiable", "evaluate verifiable") == [trained]
+    assert (tmp_path / "results" / "done" / "eval-verifiable-step3").is_file()
+    # A resumed session with more steps evaluates the newer checkpoint.
+    assert evaluate_in(tmp_path, 5, "evaluate verifiable") == [trained, trained]
+
+
+def test_the_baseline_is_evaluated_once_and_a_run_with_no_step_is_not(tmp_path: Path) -> None:
+    assert evaluate_in(tmp_path, None, "evaluate verifiable") == [
+        "no grpo verifiable step yet: nothing trained to evaluate"
+    ]
+    baseline = "eval-trained --profile kaggle-t4 --reward verifiable --base-model /tmp/merged"
+    calls = ["evaluate verifiable --baseline", "evaluate verifiable --baseline"]
+    assert evaluate_in(tmp_path, 0, *calls) == [f"{baseline} --baseline"]

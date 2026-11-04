@@ -8,7 +8,8 @@
 #   cpucheck       CPU session, no GPU quota: everything the smoke checks that needs no GPU
 #                  (the weight copy and disk, the SFT text and its masking, vLLM arguments)
 #   smoke          the GPU check before any long run: hard limit 25 min after setup
-#   week1          SFT, GRPO with the verifiable reward, evaluations (8 h budget)
+#   week1          SFT, GRPO with the verifiable reward, evaluations (about 10-20 h over 2-3
+#                  sessions; every session ends with an eval of the newest checkpoint)
 #   week1-resume   only if week1 stopped for the session limit; resumes from week1's output
 #   week2          GRPO with the judge and mix rewards, evaluations (about 12 h budget). It
 #                  resumes from week1's output; if week1-resume ran, change its kernel_sources
