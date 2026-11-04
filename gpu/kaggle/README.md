@@ -424,6 +424,23 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
         backend (the seventh's);
       - it reports the library flashinfer's handle is bound to, and stops the check if that is
         the stub or an import fails.
+- **Tenth smoke, 2026-11-04 (kernel v10, C `eebe427`): the hook worked and the engine got past warm-up; ART's server then could not find the LoRA adapter at a relative path.**
+  - **Time:** 16:34–16:42 UTC, 0.127 h; the week stood at 3.67 of 30 GPU-h after it.
+  - **The check's run:** runlog `art-check-20261104-163917-17a1`, valid, failed.
+  - **The import probe passed in 35.5 s:** flashinfer was bound to the real
+    `nvidia/cu13/lib/libcudart.so.13`, with tilelang and the hook both loaded. The engine then
+    got past memory profiling and the kernel warm-up (GPU 1 peak 12,265 MiB).
+  - **The failure:** `LoRAAdapterNotFoundError: … No adapter found for gpu/results-kaggle-smoke/
+    logs/art-check/art/arl-bank/models/preflight/checkpoints/0000`.
+  - **Why:** the path is relative, and ART starts its vLLM server in the runtime's own folder
+    (`_vllm_runtime_subprocess_cwd`, `art/vllm_runtime.py:591-596`), not ours. vLLM then tried
+    the path as a Hugging Face repo id.
+  - **Where else:** GRPO (`art_grpo.py:228`) and the eval (`art_eval.py:51`) build ART's backend
+    from the same relative results folders (`ARL_RUNS_DIR="$SMOKE/runlog"`); v4's GRPO path was
+    relative too. They would fail the same way.
+  - **Proposed fix, not made yet:** resolve ART's folder to an absolute path in all three places,
+    with a test that ART is handed an absolute path.
+  - **Not run:** SFT, GRPO and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
