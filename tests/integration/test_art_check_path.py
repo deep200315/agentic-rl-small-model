@@ -7,6 +7,7 @@ bookkeeping bug like the sixth smoke's (a runlog field type) fails here, not on 
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -21,8 +22,11 @@ from app.cli import app
 ENGINE_ERROR = "RuntimeError: CUDA error: no kernel image is available for execution"
 
 
-def fake_art(driver_dir: Path, *, server: str) -> dict[str, ModuleType]:
-    """`art`, `art.local` and `art.vllm_runtime` as the check uses them. server: fail | answer."""
+def fake_art(
+    driver_dir: Path, *, server: str, drops: tuple[str, ...] = ()
+) -> dict[str, ModuleType]:
+    """`art`, `art.local` and `art.vllm_runtime` as the check uses them. server: fail | answer;
+    `drops`: variables the fake server environment loses (ART copies os.environ)."""
     calls: dict[str, Any] = {"closed": 0}
 
     class LocalBackend:
@@ -68,9 +72,12 @@ def fake_art(driver_dir: Path, *, server: str) -> dict[str, ModuleType]:
     local.LocalBackend = LocalBackend  # type: ignore[attr-defined]
     runtime = ModuleType("art.vllm_runtime")
     runtime.ensure_vllm_runtime = lambda: Path("/rt/.venv/bin/art-vllm-runtime-server")  # type: ignore[attr-defined]
-    runtime._vllm_runtime_subprocess_env = lambda cmd: {  # type: ignore[attr-defined]
-        "LD_LIBRARY_PATH": f"/rt/nvidia/cu13/lib:{driver_dir}"
-    }
+
+    def server_env(cmd: list[str]) -> dict[str, str]:  # like ART: a copy of os.environ
+        env = {k: v for k, v in os.environ.items() if k not in drops}
+        return env | {"LD_LIBRARY_PATH": f"/rt/nvidia/cu13/lib:{driver_dir}"}
+
+    runtime._vllm_runtime_subprocess_env = server_env  # type: ignore[attr-defined]
     return {"art": art, "art.local": local, "art.vllm_runtime": runtime}
 
 
@@ -83,6 +90,7 @@ def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ARL_AZURE_ENV_FILE", str(tmp_path / "none"))
     monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib")  # nothing to alias on this machine
     monkeypatch.setenv("ART_DEDICATED_VLLM_TIMEOUT", "600")
+    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")  # the check must override it
     driver = tmp_path / "driver"
     driver.mkdir()
     (driver / "libcuda.so.1").write_text("")
@@ -119,6 +127,7 @@ def test_a_server_that_fails_to_start_leaves_its_log_tail_everywhere(
     assert ENGINE_ERROR in result.output  # the kernel log
     check = json.loads(out.read_text())
     assert check["ok"] is False and check["server_log_tail"][-1] == ENGINE_ERROR
+    assert check["server_env"] == {"VLLM_USE_V2_MODEL_RUNNER": "0"}
     assert check["inference_gpus"] == "1" and check["driver_reachable"] is True
     server_log = Path(check["server_log"])
     assert server_log.is_relative_to(tmp_path / "logs" / "art-check")  # inside the output
@@ -160,5 +169,22 @@ def test_no_reachable_driver_stops_before_any_model_loads(
     assert result.exit_code == 1
     check = json.loads(out.read_text())
     assert check["driver_reachable"] is False and "no libcuda.so.1" in check["error"]
+    assert modules["art"].calls["closed"] == 0  # type: ignore[attr-defined]
+    assert validate_run(run_dir).ok
+
+
+def test_a_server_environment_without_the_v1_runner_stops_before_any_model_loads(
+    tmp_path: Path, stage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eighth smoke: vLLM's V2 runner breaks ART's patch at engine start."""
+    modules = fake_art(stage, server="answer", drops=("VLLM_USE_V2_MODEL_RUNNER",))
+    install(monkeypatch, modules)
+
+    result, out, run_dir = invoke(tmp_path)
+
+    assert result.exit_code == 1
+    check = json.loads(out.read_text())
+    assert check["server_env"] == {"VLLM_USE_V2_MODEL_RUNNER": None}
+    assert "VLLM_USE_V2_MODEL_RUNNER" in check["error"]
     assert modules["art"].calls["closed"] == 0  # type: ignore[attr-defined]
     assert validate_run(run_dir).ok

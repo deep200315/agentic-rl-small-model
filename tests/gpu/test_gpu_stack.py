@@ -102,7 +102,7 @@ def test_arts_own_server_environment_keeps_the_aliased_driver(
     """ART's real `_vllm_runtime_subprocess_env` drops /nvidia/ paths (the fourth smoke); with
     the aliases the driver stays reachable. Runs on a CPU host too: no GPU is touched."""
     runtime = gpu_library("art.vllm_runtime")
-    from app.core.train.art_env import apply_driver_aliases
+    from app.core.train.art_env import prepare_art_server_env
     from app.core.train.art_preflight import driver_reachable
 
     driver = tmp_path / "usr" / "local" / "nvidia" / "lib64"
@@ -112,12 +112,14 @@ def test_arts_own_server_environment_keeps_the_aliased_driver(
     server.parent.mkdir(parents=True)
     server.write_text("")
     monkeypatch.setenv("LD_LIBRARY_PATH", f"{driver}{os.pathsep}/usr/local/cuda/lib64")
+    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
 
     before = runtime._vllm_runtime_subprocess_env([str(server)])["LD_LIBRARY_PATH"]
     assert not driver_reachable(before)  # ART dropped it
-    apply_driver_aliases(alias_root=tmp_path / "aliases")  # sets os.environ, as train_grpo does
-    after = runtime._vllm_runtime_subprocess_env([str(server)])["LD_LIBRARY_PATH"]
-    assert driver_reachable(after)
+    prepare_art_server_env(alias_root=tmp_path / "aliases")  # sets os.environ, as train_grpo does
+    after = runtime._vllm_runtime_subprocess_env([str(server)])
+    assert driver_reachable(after["LD_LIBRARY_PATH"])
+    assert after["VLLM_USE_V2_MODEL_RUNNER"] == "0"  # vLLM's V1 runner (the eighth smoke)
 
 
 def test_the_checks_server_log_path_is_where_art_writes_it(tmp_path: Path) -> None:

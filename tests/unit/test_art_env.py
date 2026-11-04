@@ -13,9 +13,11 @@ import pytest
 
 from app.core.train.art_env import (
     ART_DROPS,
+    ART_SERVER_ENV,
     apply_driver_aliases,
     art_keeps,
     plan_driver_aliases,
+    prepare_art_server_env,
 )
 from app.core.train.art_preflight import (
     check_workdir,
@@ -122,3 +124,19 @@ def test_log_tail_returns_the_last_lines_or_nothing(tmp_path: Path) -> None:
     assert log_tail(log) == []
     log.write_text("".join(f"line {i}\n" for i in range(100)))
     assert log_tail(log, 3) == ["line 97", "line 98", "line 99"]
+
+
+def test_arts_server_runs_vllms_v1_runner_with_the_driver_aliases(tmp_path: Path) -> None:
+    """The eighth smoke: ART's policy-span patch fails on the V2 runner's profile run."""
+    driver = tmp_path / "usr" / "local" / "nvidia" / "lib64"
+    driver.mkdir(parents=True)
+    (driver / "libcuda.so.1").write_text("")
+    env = {"LD_LIBRARY_PATH": str(driver), "VLLM_USE_V2_MODEL_RUNNER": "1"}
+
+    drivers = prepare_art_server_env(env, alias_root=tmp_path / "aliases")
+
+    assert ART_SERVER_ENV == {"VLLM_USE_V2_MODEL_RUNNER": "0"}
+    assert env["VLLM_USE_V2_MODEL_RUNNER"] == "0"  # set explicitly, over any earlier value
+    server = art_server_env(env, "1")
+    assert server["VLLM_USE_V2_MODEL_RUNNER"] == "0" and server["CUDA_VISIBLE_DEVICES"] == "1"
+    assert list(drivers.aliases) and driver_reachable(server["LD_LIBRARY_PATH"])

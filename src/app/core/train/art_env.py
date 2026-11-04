@@ -18,6 +18,14 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+# vLLM 0.25.1 runs dense models on its V2 model runner by default (config/vllm.py:519-574).
+# ART 0.5.23's policy-span patch looks up the batch's request ids in vLLM's scheduler output after
+# every execute_model (art_vllm_runtime/policy_spans.py:713-725, 1935-1946), and the V2 runner's
+# memory-profiling dummy run schedules `_dummy_req_{i}` while its batch holds other ids
+# (vllm/v1/worker/gpu/model_runner.py:505-565): a KeyError at every engine start (the eighth
+# smoke). The V1 runner's dummy run never calls execute_model, and ART itself chooses V1 where
+# it needs to (dedicated_server.py:849-857). Not a T4 matter: it holds on any GPU.
+ART_SERVER_ENV = {"VLLM_USE_V2_MODEL_RUNNER": "0"}
 DRIVER_LIBS = ("libcuda.so.1", "libnvidia-ml.so.1")
 ART_DROPS = "/nvidia/"  # ART drops every inherited LD_LIBRARY_PATH entry containing this
 ALIAS_ROOT = Path("/tmp/arl-driver-libs")
@@ -54,6 +62,17 @@ def plan_driver_aliases(
         aliases=aliases,
         ld_library_path=os.pathsep.join([*aliases, *entries]),
     )
+
+
+def prepare_art_server_env(
+    env: MutableMapping[str, str] | None = None, alias_root: Path = ALIAS_ROOT
+) -> DriverAliases:
+    """Everything ART's vLLM server must inherit from this process, set before ART starts
+    anything: the driver aliases and ART_SERVER_ENV (overriding any value already there)."""
+    env = os.environ if env is None else env
+    drivers = apply_driver_aliases(env, alias_root)
+    env.update(ART_SERVER_ENV)
+    return drivers
 
 
 def apply_driver_aliases(

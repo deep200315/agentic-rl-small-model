@@ -25,7 +25,12 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from app.core.train.art_env import DRIVER_LIBS, DriverAliases, apply_driver_aliases
+from app.core.train.art_env import (
+    ART_SERVER_ENV,
+    DRIVER_LIBS,
+    DriverAliases,
+    prepare_art_server_env,
+)
 from app.core.train.art_grpo import ArtGRPOConfig, internal_config, trainable_model_kwargs
 
 RUN_NAME = "preflight"
@@ -45,6 +50,7 @@ class RuntimeCheck(BaseModel):
     inference_gpus: str  # CUDA_VISIBLE_DEVICES ART gives the server
     drivers: DriverAliases
     art_ld_library_path: str | None  # what ART hands its server (None: not computed)
+    server_env: dict[str, str | None] = {}  # ART_SERVER_ENV as ART hands it to its server
     driver_reachable: bool | None
     libcuda_in_ldconfig: bool
     ready_seconds: float | None = None
@@ -99,26 +105,27 @@ def _libcuda_in_ldconfig() -> bool:
     return DRIVER_LIBS[0] in cache.stdout
 
 
-def _art_server_ld_library_path() -> str | None:
-    """LD_LIBRARY_PATH as ART will hand it to its server, from ART's own (private) builder."""
+def _art_server_env() -> dict[str, str]:
+    """The environment ART will hand its server, from ART's own (private) builder."""
     from art.vllm_runtime import _vllm_runtime_subprocess_env, ensure_vllm_runtime
 
     runtime_bin = ensure_vllm_runtime()  # setup.sh built it; this finds it in the cache
-    env = _vllm_runtime_subprocess_env([str(runtime_bin)])
-    return str(env.get("LD_LIBRARY_PATH", ""))
+    return {str(k): str(v) for k, v in _vllm_runtime_subprocess_env([str(runtime_bin)]).items()}
 
 
 async def check_rollout_runtime(
     config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]
 ) -> RuntimeCheck:
-    drivers = apply_driver_aliases()
+    drivers = prepare_art_server_env()  # as train_grpo does
     os.environ.setdefault("ART_DEDICATED_VLLM_TIMEOUT", str(SERVER_TIMEOUT_S))
     import art
     from art.local import LocalBackend
 
-    art_ld = _art_server_ld_library_path()
+    server_env = _art_server_env()
+    art_ld = server_env.get("LD_LIBRARY_PATH", "")
     in_cache = _libcuda_in_ldconfig()
-    reachable = driver_reachable(art_ld) if art_ld is not None else None
+    reachable = driver_reachable(art_ld)
+    runner_env = {key: server_env.get(key) for key in ART_SERVER_ENV}
     server_log = server_log_path(workdir, config.project)
     base = {
         "server_log": str(server_log),
@@ -127,6 +134,7 @@ async def check_rollout_runtime(
         "inference_gpus": inference_gpus(config),
         "drivers": drivers,
         "art_ld_library_path": art_ld,
+        "server_env": runner_env,
         "driver_reachable": reachable,
         "libcuda_in_ldconfig": in_cache,
     }
@@ -135,6 +143,12 @@ async def check_rollout_runtime(
         **{k: v for k, v in base.items() if k != "drivers"},
         **drivers.model_dump(),
     )
+    if runner_env != ART_SERVER_ENV:
+        return RuntimeCheck(
+            ok=False,
+            **base,
+            error=f"ART would hand its server {runner_env}, not {ART_SERVER_ENV}",
+        )
     if reachable is False and not in_cache:
         return RuntimeCheck(
             ok=False,

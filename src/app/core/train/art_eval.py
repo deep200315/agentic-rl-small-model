@@ -16,7 +16,7 @@ from app.core.env.kaavali import Endpoint, OpenAICompatAgent, Task
 from app.core.eval.client import chat_client
 from app.core.eval.metrics import evaluate
 from app.core.runlog_io import Recorder, log_event
-from app.core.train.art_env import apply_driver_aliases
+from app.core.train.art_env import prepare_art_server_env
 from app.core.train.art_grpo import (
     ArtGRPOConfig,
     eval_run_name,
@@ -40,7 +40,7 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
     baseline: bool = False,
 ) -> tuple[list[Episode], float, str, int]:
     """(episodes, wall seconds, model label, checkpoint step) on the given tasks."""
-    drivers = apply_driver_aliases()  # before ART starts its server; see art_env.py
+    drivers = prepare_art_server_env()  # before ART starts its server; see art_env.py
     import art
     from art.local import LocalBackend
 

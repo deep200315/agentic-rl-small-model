@@ -135,6 +135,17 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     to none (`config/vllm.py:1095-1101`), and the model never builds that backend.
   - **The cost:** rollouts are slower, by however much the smoke's GRPO step time shows; the
     compiled modes help little on a T4. The method does not change.
+- **vLLM's V1 model runner, on every host:** ART's server gets `VLLM_USE_V2_MODEL_RUNNER=0`,
+  set in our process before ART starts (`art_env.ART_SERVER_ENV`).
+  - **Why:** vLLM 0.25.1 runs dense models on its V2 runner by default, and ART 0.5.23's
+    policy-span patch fails on that runner's memory-profiling run at every engine start (eighth
+    smoke).
+  - **Not a T4 matter:** this holds on any GPU. ART itself chooses V1 where it needs to.
+  - **The audit:** I read ART 0.5.23's eleven vLLM patches before the ninth smoke. The rest are
+    runner-neutral, or apply only to DeepSeek-V4, Qwen3.5 (Blackwell), Gemma 4 or mixture-of-experts
+    models. One more finding: the DeepSeek-V4 patches import vLLM's tilelang kernels on any CUDA
+    host, which is what loads tilelang's CUDA-runtime stub. With eager mode nothing we use looks
+    the runtime up that way at tensor-parallel size 1.
 - **4-bit:** every Kaggle-derived number says "4-bit". Evaluation labels read
   `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
 - **Model weights:** downloaded once, by the `weights` CPU stage, into its kernel output; the GPU
@@ -361,10 +372,11 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     is dense. Eager mode did not cause it; compile mode never reached this step.
   - **The V1 runner:** its dummy run never calls `execute_model` (`gpu_model_runner.py`,
     `_dummy_run`; `profile_run` at line 6350), so ART's patch sees only real batches there.
-  - **Proposed fix, not made yet:**
+  - **Fix, now made:**
     - set `VLLM_USE_V2_MODEL_RUNNER=0` (`vllm/envs.py:1867`) in this process's environment
-      before ART starts its server, next to the driver aliases. ART's own copy of the
-      environment carries it to the server, so ART is not patched;
+      before ART starts its server, next to the driver aliases (`prepare_art_server_env`). ART's
+      own copy of the environment carries it to the server, so ART is not patched. The check
+      reads it back from ART's real builder and stops in seconds if it is missing;
     - keep eager mode;
     - a unit test, plus a GPU-host test through ART's real environment builder.
   - **Not run:** SFT, GRPO and the eval.
