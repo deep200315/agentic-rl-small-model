@@ -288,6 +288,27 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       - the log path follows `--out`;
       - on the GPU host, the path equals ART's own `get_model_dir` plus `logs/vllm-runtime.log`.
         I also checked that against ART 0.5.23 locally.
+- **Sixth smoke, 2026-11-04 (kernel v6, clean clones: C `6e9ddee`, Kaavali `ee0d853`, vastgpu `c0b5f54`): the check crashed on a bug of mine 8 s in, before ART started.**
+  - **Time:** 11:03–11:09 UTC, 0.096 h; the week stood at 3.11 of 30 GPU-h after it.
+  - **The crash:** `ValidationError: 8 validation errors for LogLine`. runlog's run.log takes
+    only text, numbers, true/false or null, and the check's first event passed the driver
+    folder list and the alias map as they were. GRPO's and the eval's `art_driver_env` event had
+    the same flaw.
+  - **Not known yet:** vLLM's engine error. The server never started, so there is no new log.
+  - **What came back:** the check's runlog run (`art-check-20261104-110841-f482`, valid, failed).
+    No JSON came back, because only `ArtCheckFailed` was caught.
+  - **The memory summary** read "0 MiB of 0 MiB": it set a GPU's total only when its usage rose
+    above zero.
+  - **Fixed in code:**
+    - every structured event goes through `runlog_io.log_event`, which writes lists and dicts as
+      JSON text;
+    - the check's command writes its JSON on any error, with the traceback;
+    - the memory summary always records each GPU's total.
+  - **Tests:**
+    - an integration test runs `gpu_art_check` through a real runlog run, with the same field
+      shapes, for a failing and a passing check;
+    - command tests check the JSON on a check failure and on a crash;
+    - a bash test checks the zero-memory summary.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

@@ -1,7 +1,9 @@
 """`arl`: the command line. Thin: it parses options and calls core/ only."""
 
+import json
 import shutil
 import tempfile
+import traceback
 from pathlib import Path
 from typing import Annotated
 
@@ -253,12 +255,17 @@ def art_runtime_check_cmd(
     config = grpo_config(profile, reward, base_model=base_model)
     folder = check_workdir(workdir, out)
     try:
-        result, message = gpu_art_check(settings, config, folder, typer.echo), None
+        result = gpu_art_check(settings, config, folder, typer.echo)
+        payload, message = result.model_dump_json(indent=2), None
     except ArtCheckFailed as exc:
-        result, message = exc.result, str(exc)
+        payload, message = exc.result.model_dump_json(indent=2), str(exc)
+    except Exception as exc:  # the check itself broke: still leave a result behind
+        typer.echo(traceback.format_exc(), err=True)
+        message = f"{type(exc).__name__}: {exc}"
+        payload = json.dumps({"ok": False, "error": message}, indent=2)
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        out.write_text(payload + "\n", encoding="utf-8")
     if message is not None:
         _fail(f"ART's rollout server failed its check: {message} (logs under {folder})")
 

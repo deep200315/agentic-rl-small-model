@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.env.kaavali import Provenance
 from app.core.run_files import write_run
-from app.core.runlog_io import Recorder
+from app.core.runlog_io import Recorder, log_event
 from app.core.train.session import SessionClock
 from app.schemas.run import RunKind, RunSummary
 from app.schemas.sft import SFTRecord
@@ -305,7 +305,7 @@ def train_sft(  # pragma: no cover - needs a GPU
     ) -> None:
         print(json.dumps({"event": event, **fields}), flush=True)
         if recorder is not None:
-            recorder.run.log(level, event, **fields)
+            log_event(recorder, level, event, fields)
 
     # The data first, with the tokenizer alone: a format problem or a conversation longer than
     # the cap fails in seconds, before the weights load.

@@ -15,7 +15,7 @@ from app.config import Settings
 from app.core.env.kaavali import Endpoint, OpenAICompatAgent, Task
 from app.core.eval.client import chat_client
 from app.core.eval.metrics import evaluate
-from app.core.runlog_io import Recorder
+from app.core.runlog_io import Recorder, log_event
 from app.core.train.art_env import apply_driver_aliases
 from app.core.train.art_grpo import (
     ArtGRPOConfig,
@@ -45,7 +45,7 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
     from art.local import LocalBackend
 
     if recorder is not None:
-        recorder.run.log("info", "art_driver_env", **drivers.model_dump())
+        log_event(recorder, "info", "art_driver_env", drivers.model_dump())
 
     name = f"{config.model_name}-baseline" if baseline else config.model_name
     backend = LocalBackend(path=str(run_folder / "art"))

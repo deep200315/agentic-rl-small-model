@@ -148,3 +148,20 @@ art_check verifiable gpu/results-kaggle-smoke/logs
     assert args[:5] == ["art-runtime-check", "--profile", "kaggle-t4", "--reward", "verifiable"]
     assert args[args.index("--out") + 1] == "gpu/results-kaggle-smoke/logs/art-runtime-check.json"
     assert "--workdir" not in args and not any(a.startswith("/tmp/arl-art") for a in args)
+
+
+def test_the_memory_summary_reports_a_gpu_that_stayed_at_zero(tmp_path: Path) -> None:
+    """The sixth smoke stopped before any model loaded: both GPUs at 0 MiB all along."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "gpu-memory.csv").write_text("0, 0, 15360\n1, 0, 15360\n0, 3, 15360\n1, 0, 15360\n")
+    result = subprocess.run(
+        ["bash", "-c", f"{functions('peak_memory')}\npeak_memory {logs}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines() == [
+        "GPU 0 peak 3 MiB of 15360 MiB",
+        "GPU 1 peak 0 MiB of 15360 MiB",
+    ]

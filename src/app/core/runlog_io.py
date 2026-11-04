@@ -17,14 +17,14 @@ belongs to travels in a context variable, which also reaches the trainer's worke
 import hashlib
 import json
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from importlib.metadata import version
 from itertools import count
 from threading import Lock, local
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, JsonValue
@@ -370,11 +370,36 @@ def add_episode(
     )
 
 
+LogValue = str | int | float | bool | None  # what a runlog run.log field takes (FieldValue)
+
+
+def log_fields(fields: Mapping[str, Any]) -> dict[str, LogValue]:
+    """Fields for `run.log`: runlog takes only scalars there, so a list or a dict goes in as
+    JSON text. The sixth Kaggle smoke stopped on a list of driver folders logged as it was."""
+    return {
+        key: value
+        if value is None or isinstance(value, str | int | float | bool)
+        else json.dumps(value, default=str)
+        for key, value in fields.items()
+    }
+
+
+def log_event(
+    recorder: Recorder,
+    level: Literal["debug", "info", "warning", "error"],
+    event: str,
+    fields: Mapping[str, Any],
+) -> None:
+    """One run.log line, with `log_fields` applied."""
+    scalars: dict[str, Any] = log_fields(fields)
+    recorder.run.log(level, event, **scalars)
+
+
 def log_step(recorder: Recorder, point: CurvePoint, **extra: float | int | None) -> None:
     """One training step's means as a `train_step` line in the run log."""
     fields: dict[str, Any] = point.model_dump(exclude={"policy"}) | extra
     fields |= {f"p_{action}": p for action, p in point.policy.items()}
-    recorder.run.log("info", "train_step", **fields)
+    log_event(recorder, "info", "train_step", fields)
 
 
 def dataset_info(tasks: Sequence[Task], name: str) -> DatasetInfo:

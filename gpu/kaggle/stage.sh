@@ -140,9 +140,9 @@ sample_memory() { # every 2 s, both GPUs, until the stage ends
   echo $!
 }
 
-peak_memory() { # csv dir
-  awk -F', ' '$2 > peak[$1] { peak[$1] = $2; total[$1] = $3 }
-    END { for (g in peak) printf "GPU %s peak %d MiB of %d MiB\n", g, peak[g], total[g] }' \
+peak_memory() { # csv dir (every GPU gets its total, even one that stayed at 0 MiB)
+  awk -F', ' '{ total[$1] = $3; if ($2 > peak[$1]) peak[$1] = $2 }
+    END { for (g in total) printf "GPU %s peak %d MiB of %d MiB\n", g, peak[g], total[g] }' \
     "$1/gpu-memory.csv" | sort | tee "$1/gpu-memory-peak.txt"
 }
 

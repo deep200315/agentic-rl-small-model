@@ -28,7 +28,14 @@ from app.core.hacking import HackingDetector
 from app.core.rewards.judge import Judge
 from app.core.rewards.reward import make_reward
 from app.core.run_files import RUN_FILE, read_run, write_run
-from app.core.runlog_io import LoggedAgent, Recorder, add_episode, episode_item, log_step
+from app.core.runlog_io import (
+    LoggedAgent,
+    Recorder,
+    add_episode,
+    episode_item,
+    log_event,
+    log_step,
+)
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, openai_tools
 from app.core.train.art_env import apply_driver_aliases
 from app.core.train.session import SessionClock
@@ -210,7 +217,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     from openai import OpenAI
 
     if recorder is not None:
-        recorder.run.log("info", "art_driver_env", **drivers.model_dump())
+        log_event(recorder, "info", "art_driver_env", drivers.model_dump())
     folder = runs_dir / run_id
     backend = LocalBackend(path=str(folder / "art"))
     model = art.TrainableModel(

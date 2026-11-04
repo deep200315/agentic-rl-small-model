@@ -51,6 +51,7 @@ from app.core.runlog_io import (
     add_episode,
     dataset_info,
     frontier_prices,
+    log_event,
     open_run,
 )
 from app.core.sft.data import scripted_records, write_records
@@ -164,9 +165,9 @@ def gpu_art_check(
         def report(event: str, **fields: Any) -> None:
             echo(json.dumps({"event": event, **fields}, default=str))
             if event == "art_server_log_tail":
-                recorder.run.log("error", event, **fields)
+                log_event(recorder, "error", event, fields)
             else:
-                recorder.run.log("info", event, **fields)
+                log_event(recorder, "info", event, fields)
 
         result = run_check(config, workdir, report)
         report("art_runtime_check", **result.model_dump(exclude={"drivers", "server_log_tail"}))
