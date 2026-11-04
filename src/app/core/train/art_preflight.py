@@ -99,7 +99,7 @@ def _libcuda_in_ldconfig() -> bool:
     return DRIVER_LIBS[0] in cache.stdout
 
 
-def _art_server_ld_library_path() -> str | None:  # pragma: no cover - needs ART
+def _art_server_ld_library_path() -> str | None:
     """LD_LIBRARY_PATH as ART will hand it to its server, from ART's own (private) builder."""
     from art.vllm_runtime import _vllm_runtime_subprocess_env, ensure_vllm_runtime
 
@@ -108,7 +108,7 @@ def _art_server_ld_library_path() -> str | None:  # pragma: no cover - needs ART
     return str(env.get("LD_LIBRARY_PATH", ""))
 
 
-async def check_rollout_runtime(  # pragma: no cover - needs a GPU and ART
+async def check_rollout_runtime(
     config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]
 ) -> RuntimeCheck:
     drivers = apply_driver_aliases()
@@ -179,7 +179,5 @@ async def check_rollout_runtime(  # pragma: no cover - needs a GPU and ART
     )
 
 
-def run_check(  # pragma: no cover - needs a GPU and ART
-    config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]
-) -> RuntimeCheck:
+def run_check(config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]) -> RuntimeCheck:
     return asyncio.run(check_rollout_runtime(config, workdir, report))

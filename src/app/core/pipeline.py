@@ -146,7 +146,7 @@ def gpu_art_check(
     config: ArtGRPOConfig,
     workdir: Path,
     echo: Callable[[str], None],
-) -> RuntimeCheck:  # pragma: no cover - needs a GPU and ART
+) -> RuntimeCheck:
     """GPU: ART's rollout server started as GRPO will start it, inside a runlog run (experiment
     `preflight`: one short local generation, no paid calls). Raises ArtCheckFailed."""
     from app.core.train.art_preflight import run_check
