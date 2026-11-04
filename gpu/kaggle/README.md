@@ -51,7 +51,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
 | `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- ART's own vLLM runtime: setup builds it (ART 0.5.23 keeps vLLM out of the training venv), and the check confirms its torch has T4 `sm_75` kernels;<br>- the judge's `vllm serve` line, and ART's engine arguments in that runtime, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
 | `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 2 SFT steps and the merge, GRPO 1 step then resumed to 2 (2 tasks × groups of 4; fails if ART trained in neither step), a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
-| `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
+| `week1` | `setup.sh`, then `stage.sh week1` | **≈ 12–22 h: two or three sessions** (projected from smoke v14) | SFT about 0.2 h (9 steps); GRPO verifiable 7–17 h (40 steps of 48 episodes, about 10–25 min a step); two evaluations about 5 h (240 episodes, one at a time, about 75 s each). Each session stops itself at 10.5 h; `week1-resume` continues |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
 | `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |
 | `week2-resume` | the same, from week2's output | the rest | only if week2 stopped for the session limit |
@@ -534,6 +534,28 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       fails at its 60 s limit; with the fix it finishes.
   - **Not run:** the GRPO update, the resume and the eval. A GRPO update has still not run on
     the T4.
+- **Fourteenth smoke, 2026-11-04 (kernel v14, C `290ed89`): passed. A GRPO update ran on the T4, the resumed call and the eval ran, and everything was recorded.**
+  - **Time:** 18:54–19:24 UTC, 0.495 h; the stage used about 23 of its 25 min. The week stood
+    at 5.56 of 30 GPU-h after it.
+  - **Records:** runlog `art-check-20261104-190147-869c`, `sft-20261104-190600-112f`,
+    `grpo/smoke-20261104T191053Z` and `…T191559Z`, and `eval-trained-20261104-192018-0db9`, all
+    valid; the eval's run is also in the smoke's database. ART's server log (the eval's) is in
+    `logs/art-server/`; the kernel log is `kernel-log-v14.txt`. v13's records moved to `v13/`.
+  - **The ART check:** ready in 115.6 s, with the token ids.
+  - **SFT:** 2 steps in 139 s (step 1: 99.9 s at a 5.1 GiB peak; step 2: about 39 s); loss 0.91 →
+    0.87.
+  - **GRPO step 0:** 8 episodes and 36 calls, 6 of 8 passed. The bank-016-hi group was mixed, so
+    ART trained it: 1 group, loss 0.067, 69 s in the trainer. The step took 200 s; GPU 0 peaked
+    at 9,309 MiB in the update.
+  - **GRPO step 1 (the resumed call):** 8 episodes and 38 calls, all failed. Both groups were
+    uniform, so ART skipped the update. The step took 176 s.
+  - **The eval:** 2 tasks × 1 trial on the step-2 model, 8 calls (cap 36), neither passed.
+    217 s including the server start; about 75 s per episode, one at a time.
+  - **Rollout speed:** vLLM had a 23,904-token KV cache, about 11 conversations of 2k tokens at
+    once. It generated about 10 tokens/s for one request and about 27 tokens/s in all with up to
+    8 episodes at once. Calls took 3.4–81.4 s (mean 17–24 s).
+  - **What it does not show:** a full step's 48 episodes, a step with many trainable groups, and
+    120-episode evaluations. Those times are projections (the week1 row above).
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
