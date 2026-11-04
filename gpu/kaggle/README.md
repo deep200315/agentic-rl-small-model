@@ -443,6 +443,34 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     (`model_source`; a Hugging Face id is left alone). A test writes ART's checkpoint layout from
     our folder and reads it back from a different working directory, standing in for ART's.
   - **Not run:** SFT, GRPO and the eval.
+- **Eleventh smoke, 2026-11-04 (kernel v11, C `f3006ce`): the ART check, SFT and the first GRPO rollouts all ran; ART then refused to train on the rollouts' replies.**
+  - **Time:** 16:47–17:16 UTC, 0.483 h; the week stood at 4.15 of 30 GPU-h after it.
+  - **Records:** runlog `art-check-20261104-165230-2812`, `sft-20261104-165632-0fec` and
+    `grpo/smoke-20261104T170242Z`, all valid; the kernel log is `kernel-log-v11.txt`. v10's
+    records moved to `v10/`.
+  - **The ART check passed:** import probe 41.0 s, server ready in 111.8 s, reply "ready".
+  - **SFT passed:** 3 steps in 219.6 s, loss 0.91 → 0.87 → 0.61, step-1 peak 5.1 GiB reserved,
+    the longest conversation 2,597 tokens, checkpointing on in all 37 modules.
+  - **GRPO's rollouts ran:** 4 episodes (2 tasks × 2) and 17 calls to ART's vLLM, 3.1–38.0 s
+    each; 3 of the 4 episodes passed. Peak memory: GPU 0 5,347 MiB, GPU 1 12,389 MiB.
+  - **The failure:** `RuntimeError: Trainable Choice is missing vLLM prompt_token_ids/token_ids`
+    in `backend.train`, from ART's tokenizer (`art/preprocessing/tokenize.py:705-709`).
+  - **Why:** ART trains on the token ids vLLM generated, not on re-tokenized text. Its own client
+    asks for them (`return_token_ids`, `art/model.py:724-731`) and copies them, the completion
+    count and its policy-token spans onto each Choice (`model.py:109-196`). Our rollouts made a
+    plain OpenAI client from the server's address, so the replies had none of it.
+  - **The hang:** nothing closed ART's backend after the error. Python waited 300 s for ART's
+    threads, the run log closed as failed at 17:10:55, and the process stayed up until the step's
+    834 s limit stopped it (exit 124).
+  - **Fix, now made:**
+    - Rollouts call ART's own client (`model.openai_client()`), handed from the episode threads to
+      the event loop that owns it (`art_agent.LoopCompletions`).
+    - A reply without the token ids stops the rollout at once, not after the gather.
+    - The ART check asks with `logprobs` like a rollout and fails if the reply lacks the token
+      ids, so this shows up in 2 minutes, before SFT.
+    - GRPO, the eval and the check close ART's backend on every exit, within 120 s.
+    - A CPU test runs `train_grpo` end to end against a stand-in ART with the same refusal.
+  - **Not run:** the GRPO update, the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

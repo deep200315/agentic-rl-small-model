@@ -13,6 +13,7 @@ counts) are tested on the Mac.
 import asyncio
 import random
 import shutil
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +37,12 @@ from app.core.runlog_io import (
     log_event,
     log_step,
 )
-from app.core.train.art_agent import RecordingAgent, messages_and_choices, openai_tools
+from app.core.train.art_agent import (
+    LoopCompletions,
+    RecordingAgent,
+    messages_and_choices,
+    openai_tools,
+)
 from app.core.train.art_env import prepare_art_server_env
 from app.core.train.session import SessionClock
 from app.schemas.reward import RewardKind
@@ -48,6 +54,8 @@ ART_VERSION = "openpipe-art 0.5.23"
 # -min(r*A, clip(r, 1-eps, 1+eps)*A), eps 0.2): art/local/backend.py:1290, art/loss.py:317-377.
 # This project's GRPO is the clipped surrogate, so "ppo" is passed explicitly every time.
 LOSS_FN: Literal["ppo"] = "ppo"
+# ART waits up to 20 s per service it closes (local/backend.py:31, utils/lifecycle.py:15).
+CLOSE_SECONDS = 120.0
 
 
 class ArtGRPOConfig(BaseModel):
@@ -165,6 +173,22 @@ def eval_run_name(run_id: str, *, baseline: bool) -> str:
     return f"{run_id}-baseline" if baseline else run_id
 
 
+async def close_backend(backend: Any, seconds: float = CLOSE_SECONDS) -> str | None:
+    """Stop ART's backend (its vLLM server and trainer processes), within `seconds`.
+
+    Called on the way out of every run, failed or not. In the eleventh smoke ART raised in
+    `backend.train`, nothing closed the backend, and the process waited on ART's threads until
+    the step's time limit (834 s). Never raises, so the run's own error is the one reported;
+    returns what went wrong, if anything."""
+    try:
+        await asyncio.wait_for(backend.close(), seconds)
+    except Exception as exc:  # TimeoutError included
+        problem = f"ART backend close failed: {type(exc).__name__}: {exc}"
+        print(problem, file=sys.stderr)
+        return problem
+    return None
+
+
 def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
     """Delete all but the newest `keep` ART checkpoint folders (`.../checkpoints/<NNNN>`).
 
@@ -234,113 +258,122 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     drivers = prepare_art_server_env()  # before ART starts its rollout server; see art_env.py
     import art
     from art.local import LocalBackend
-    from openai import OpenAI
 
     if recorder is not None:
         log_event(recorder, "info", "art_driver_env", drivers.model_dump())
     folder = runs_dir / run_id
     backend = LocalBackend(path=art_path(folder / "art"))
-    model = art.TrainableModel(
-        **trainable_model_kwargs(config, run_id),
-        _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
-    )
-    await model.register(backend)
-    server = model.openai_client()
-    completions = OpenAI(base_url=str(server.base_url), api_key=server.api_key).chat.completions
-    reward_fn = make_reward(config.reward, judge, config.mix_weight)
-    first_step = await model.get_step()
-    curve, detector = resume_state(folder, first_step, config.hacking_threshold)
-    started = datetime.now(UTC)
-    if recorder is not None and first_step:
-        recorder.run.log("info", "resumed", step=first_step, curve_points=len(curve))
-
-    def summary(notes: str) -> RunSummary:
-        return RunSummary(
-            id=run_id,
-            kind=RunKind.GRPO,
-            provenance=Provenance.REAL,
-            created_at=started,
-            model=config.base_model,
-            trainer=f"{ART_VERSION} (GRPO, loss_fn {config.loss_fn}, LoRA"
-            + (" on a 4-bit base, fp16)" if config.load_in_4bit else ")"),
-            reward_kind=config.reward,
-            config={**config.model_dump(mode="json"), "judge": judge.name},
-            final=curve[-1] if curve else None,
-            hacking=detector.summarize(curve),
-            notes=notes,
+    try:
+        model = art.TrainableModel(
+            **trainable_model_kwargs(config, run_id),
+            _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
         )
+        await model.register(backend)
+        reward_fn = make_reward(config.reward, judge, config.mix_weight)
+        first_step = await model.get_step()
+        curve, detector = resume_state(folder, first_step, config.hacking_threshold)
+        started = datetime.now(UTC)
+        if recorder is not None and first_step:
+            recorder.run.log("info", "resumed", step=first_step, curve_points=len(curve))
 
-    Row = tuple[float, float, float, float | None, bool]
-
-    async def rollout(task: Task, trial: int, step: int, rows: list[Row]) -> Any:
-        agent = RecordingAgent(
-            completions,
-            model.get_inference_name(),
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-        )
-        player: Agent = agent
-        if recorder is not None:
-            player = LoggedAgent(
-                agent, recorder, provider="art-vllm", deployment=agent.name, api=Api.CHAT
+        def summary(notes: str) -> RunSummary:
+            return RunSummary(
+                id=run_id,
+                kind=RunKind.GRPO,
+                provenance=Provenance.REAL,
+                created_at=started,
+                model=config.base_model,
+                trainer=f"{ART_VERSION} (GRPO, loss_fn {config.loss_fn}, LoRA"
+                + (" on a 4-bit base, fp16)" if config.load_in_4bit else ")"),
+                reward_kind=config.reward,
+                config={**config.model_dump(mode="json"), "judge": judge.name},
+                final=curve[-1] if curve else None,
+                hacking=detector.summarize(curve),
+                notes=notes,
             )
-        item_id = f"s{step:03d}/{task.id}/g{trial}"
-        with episode_item(item_id, config.reward.value):
-            episode = await asyncio.to_thread(run_episode, task, player, trial=trial)
-            reward = await asyncio.to_thread(reward_fn.score, task, episode)
-        flagged = detector.observe(step, task, episode, reward) is not None
-        if recorder is not None:
-            add_episode(
-                recorder,
-                item_id=item_id,
-                arm=config.reward.value,
-                task=task,
-                episode=episode,
-                reward=reward,
-                extra={"flagged": flagged, "step": step},
-            )
-        passed = float(episode.checks.passed)
-        rows.append((reward.total, passed, reward.verifiable, reward.judge, flagged))
-        trajectory = art.Trajectory(
-            messages_and_choices=messages_and_choices(episode, agent.choices),
-            tools=openai_tools(tool_specs()),
-            reward=reward.total,
-            metrics={
-                "verifiable": reward.verifiable,
-                "judge": -1.0 if reward.judge is None else reward.judge,
-                "passed": passed,
-                "flagged": float(flagged),
-            },
-        )
-        return trajectory.finish()
 
-    for step in range(first_step, config.steps):
-        if clock.should_stop():
-            note = f"stopped before step {step} for the session limit; rerun to resume"
-            write_run(folder, summary(note), curve, detector.examples())
+        Row = tuple[float, float, float, float | None, bool]
+
+        async def rollout(task: Task, trial: int, step: int, rows: list[Row]) -> Any:
+            # ART's own client, so each Choice carries the token ids ART trains on (art_agent.py)
+            completions = LoopCompletions(
+                model.openai_client().chat.completions, asyncio.get_running_loop()
+            )
+            agent = RecordingAgent(
+                completions,
+                model.get_inference_name(),
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+                require_token_ids=True,
+            )
+            player: Agent = agent
             if recorder is not None:
-                recorder.run.log("warning", "session_limit", step=step)
-            return summary(note)
-        step_started = clock.clock()
-        rows: list[Row] = []
-        batch = step_batch(tasks, config.seed, step, config.tasks_per_step)
-        groups = await art.gather_trajectory_groups(
-            [
-                art.TrajectoryGroup(rollout(task, g, step, rows) for g in range(config.group_size))
-                for task in batch
-            ]
-        )
-        result = await backend.train(model, groups, **train_kwargs(config))
-        await model.log(groups, metrics=result.metrics, step=result.step, split="train")
-        kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
-        curve.append(_point(step, rows).model_copy(update={"kl": kl}))
-        clock.record_step(clock.clock() - step_started)
-        prune_checkpoints(folder / "art", config.keep_checkpoints)
-        if recorder is not None:
-            log_step(recorder, curve[-1], step_seconds=clock.step_seconds[-1])
-        # Rewrite the run folder every step, so a stopped instance still leaves results.
-        write_run(folder, summary(f"step {step + 1} of {config.steps}"), curve, detector.examples())
+                player = LoggedAgent(
+                    agent, recorder, provider="art-vllm", deployment=agent.name, api=Api.CHAT
+                )
+            item_id = f"s{step:03d}/{task.id}/g{trial}"
+            with episode_item(item_id, config.reward.value):
+                episode = await asyncio.to_thread(run_episode, task, player, trial=trial)
+                reward = await asyncio.to_thread(reward_fn.score, task, episode)
+            flagged = detector.observe(step, task, episode, reward) is not None
+            if recorder is not None:
+                add_episode(
+                    recorder,
+                    item_id=item_id,
+                    arm=config.reward.value,
+                    task=task,
+                    episode=episode,
+                    reward=reward,
+                    extra={"flagged": flagged, "step": step},
+                )
+            passed = float(episode.checks.passed)
+            rows.append((reward.total, passed, reward.verifiable, reward.judge, flagged))
+            trajectory = art.Trajectory(
+                messages_and_choices=messages_and_choices(episode, agent.choices),
+                tools=openai_tools(tool_specs()),
+                reward=reward.total,
+                metrics={
+                    "verifiable": reward.verifiable,
+                    "judge": -1.0 if reward.judge is None else reward.judge,
+                    "passed": passed,
+                    "flagged": float(flagged),
+                },
+            )
+            return trajectory.finish()
 
-    final = summary(f"finished {config.steps} steps; LoRA checkpoints under {folder / 'art'}")
-    write_run(folder, final, curve, detector.examples())
-    return final
+        for step in range(first_step, config.steps):
+            if clock.should_stop():
+                note = f"stopped before step {step} for the session limit; rerun to resume"
+                write_run(folder, summary(note), curve, detector.examples())
+                if recorder is not None:
+                    recorder.run.log("warning", "session_limit", step=step)
+                return summary(note)
+            step_started = clock.clock()
+            rows: list[Row] = []
+            batch = step_batch(tasks, config.seed, step, config.tasks_per_step)
+            groups = await art.gather_trajectory_groups(
+                [
+                    art.TrajectoryGroup(
+                        rollout(task, g, step, rows) for g in range(config.group_size)
+                    )
+                    for task in batch
+                ]
+            )
+            result = await backend.train(model, groups, **train_kwargs(config))
+            await model.log(groups, metrics=result.metrics, step=result.step, split="train")
+            kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
+            curve.append(_point(step, rows).model_copy(update={"kl": kl}))
+            clock.record_step(clock.clock() - step_started)
+            prune_checkpoints(folder / "art", config.keep_checkpoints)
+            if recorder is not None:
+                log_step(recorder, curve[-1], step_seconds=clock.step_seconds[-1])
+            # Rewrite the run folder every step, so a stopped instance still leaves results.
+            write_run(
+                folder, summary(f"step {step + 1} of {config.steps}"), curve, detector.examples()
+            )
+
+        final = summary(f"finished {config.steps} steps; LoRA checkpoints under {folder / 'art'}")
+        write_run(folder, final, curve, detector.examples())
+        return final
+    finally:
+        await close_backend(backend)

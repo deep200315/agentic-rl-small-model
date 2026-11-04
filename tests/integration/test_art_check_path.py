@@ -68,9 +68,11 @@ def fake_art(
     server: str,
     drops: tuple[str, ...] = (),
     cudart: str = REAL_CUDART,
+    token_ids: bool = True,
 ) -> dict[str, ModuleType]:
     """`art`, `art.local` and `art.vllm_runtime` as the check uses them. server: fail | answer;
-    `drops`: variables the fake server environment loses (ART copies os.environ)."""
+    `drops`: variables the fake server environment loses (ART copies os.environ); `token_ids`:
+    whether the reply carries the token ids ART's client attaches."""
     calls: dict[str, Any] = {"closed": 0}
 
     class LocalBackend:
@@ -103,8 +105,9 @@ def fake_art(
             async def create(**request: Any) -> Any:
                 calls["request"] = request
                 message = SimpleNamespace(content="ready")
+                ids = {"prompt_token_ids": [1, 2, 3], "token_ids": [4, 5]} if token_ids else {}
                 return SimpleNamespace(
-                    choices=[SimpleNamespace(message=message)],
+                    choices=[SimpleNamespace(message=message, model_extra=ids)],
                     usage=SimpleNamespace(completion_tokens=2),
                 )
 
@@ -201,14 +204,33 @@ def test_a_server_that_answers_passes_and_is_stopped(
     assert result.exit_code == 0, result.output
     check = json.loads(out.read_text())
     assert (check["ok"], check["reply"], check["completion_tokens"]) == (True, "ready", 2)
+    assert check["token_ids"] is True
     probe = check["import_probe"]
     assert probe["ok"] and probe["cudart"] == REAL_CUDART and probe["tilelang_loaded"] is True
     assert check["ready_seconds"] is not None and check["server_log_tail"] == []
     request = modules["art"].calls["request"]  # type: ignore[attr-defined]
     assert request["max_tokens"] == 8 and request["model"] == "bank-verifiable"
+    assert request["logprobs"] is True  # as a rollout asks
     assert validate_run(run_dir).ok
     assert events(run_dir)["run_ended"]["fields"]["status"] == "succeeded"
     assert modules["art"].calls["closed"] == 1  # type: ignore[attr-defined]
+
+
+def test_a_reply_without_token_ids_fails_the_check_and_stops_the_server(
+    tmp_path: Path, stage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eleventh smoke: ART refuses to train on a Choice without vLLM's token ids."""
+    modules = fake_art(stage, server="answer", token_ids=False)
+    install(monkeypatch, modules)
+
+    result, out, run_dir = invoke(tmp_path)
+
+    assert result.exit_code == 1
+    check = json.loads(out.read_text())
+    assert (check["ok"], check["completion_tokens"], check["token_ids"]) == (False, 2, False)
+    assert "prompt_token_ids/token_ids" in check["error"]
+    assert modules["art"].calls["closed"] == 1  # type: ignore[attr-defined]
+    assert validate_run(run_dir).ok
 
 
 def test_no_reachable_driver_stops_before_any_model_loads(

@@ -7,7 +7,8 @@ to see its GPU. This check runs first in the stages. It:
    and stops at once if no driver library is reachable from it;
 3. registers a model with ART the way `train_grpo` does: the same profile, so the same GPU
    split and CUDA_VISIBLE_DEVICES, and the same internal config. That starts the server;
-4. asks the server for a few tokens through ART's own client;
+4. asks the server for a few tokens through ART's own client, as a rollout does, and checks
+   the reply carries the token ids ART trains on (the eleventh smoke's rollouts lacked them);
 5. closes the backend, which stops the server.
 A failure costs the model load and nothing else. ART writes the server's stdout and stderr,
 vLLM's engine included, to `<model dir>/logs/vllm-runtime.log` (art/vllm_runtime.py:389-405);
@@ -27,6 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from app.core.train.art_agent import has_token_ids
 from app.core.train.art_env import (
     ART_SERVER_ENV,
     DRIVER_LIBS,
@@ -36,6 +38,7 @@ from app.core.train.art_env import (
 from app.core.train.art_grpo import (
     ArtGRPOConfig,
     art_path,
+    close_backend,
     internal_config,
     trainable_model_kwargs,
 )
@@ -130,6 +133,7 @@ class RuntimeCheck(BaseModel):
     ready_seconds: float | None = None
     reply: str | None = None
     completion_tokens: int | None = None
+    token_ids: bool | None = None  # the reply carries prompt_token_ids and token_ids
     error: str | None = None
     server_log: str  # ART's vLLM server log (stdout and stderr), inside the saved output
     server_log_tail: list[str] = []  # its last lines, on a failure
@@ -253,9 +257,11 @@ async def check_rollout_runtime(
             messages=[{"role": "user", "content": PROMPT}],
             max_tokens=8,
             temperature=0,
+            logprobs=True,
         )
         text = reply.choices[0].message.content or ""
         tokens = reply.usage.completion_tokens if reply.usage else 0
+        token_ids = has_token_ids(reply.choices[0])
     except Exception as exc:  # ART stops a server that failed to start before it raises
         tail = log_tail(server_log)
         report("art_server_log_tail", path=str(server_log), lines=tail)
@@ -263,17 +269,26 @@ async def check_rollout_runtime(
             ok=False, **base, error=f"{type(exc).__name__}: {exc}", server_log_tail=tail
         )
     finally:
-        await backend.close()  # stops the server (LocalBackend._close_local_backend)
+        await close_backend(backend)  # stops the server (LocalBackend._close_local_backend)
         # Keep the logs; the throwaway adapter is not worth pulling back.
         shutil.rmtree(server_log.parents[1] / "checkpoints", ignore_errors=True)
     return RuntimeCheck(
-        ok=tokens > 0,
+        ok=tokens > 0 and token_ids,
         **base,
         ready_seconds=round(ready, 1),
         reply=text,
         completion_tokens=tokens,
-        error=None if tokens > 0 else "the server answered with no tokens",
+        token_ids=token_ids,
+        error=reply_problem(tokens, token_ids),
     )
+
+
+def reply_problem(tokens: int, token_ids: bool) -> str | None:
+    if tokens <= 0:
+        return "the server answered with no tokens"
+    if not token_ids:
+        return "the reply has no prompt_token_ids/token_ids, which ART trains on"
+    return None
 
 
 def run_check(config: ArtGRPOConfig, workdir: Path, report: Callable[..., None]) -> RuntimeCheck:

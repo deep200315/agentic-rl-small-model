@@ -3,10 +3,17 @@
 ART trains on the Choice objects its own vLLM server returned, so the GRPO rollout uses this
 agent instead of Kaavali's OpenAICompatAgent. The prompt is built the same way (one leading
 system message with the policy), so training and evaluation see identical conversations.
+
+Those Choices must come through ART's own client (`LoopCompletions`): ART 0.5.23 asks vLLM for
+token ids (`return_token_ids`, art/model.py:724-731) and its client wrapper copies them onto
+each Choice with the completion count and its policy-token spans (model.py:109-196). ART's
+tokenizer refuses a Choice without them (preprocessing/tokenize.py:705-709,
+vllm_tokens.py:45-58). The eleventh smoke's rollouts used a plain OpenAI client and failed there.
 """
 
+import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from typing import Any, Protocol
 
 from app.core.env.kaavali import (
@@ -21,9 +28,44 @@ from app.core.env.kaavali import (
 )
 from app.schemas.episode import Episode
 
+TOKEN_ID_FIELDS = ("prompt_token_ids", "token_ids")  # what ART's tokenizer reads off a Choice
+
 
 class ChatCompletions(Protocol):
     def create(self, **kwargs: Any) -> Any: ...
+
+
+class AsyncChatCompletions(Protocol):
+    def create(self, **kwargs: Any) -> Awaitable[Any]: ...
+
+
+class LoopCompletions:
+    """ART's async client, called from an episode's worker thread.
+
+    Kaavali's environment is synchronous and runs in threads; ART's client belongs to the event
+    loop. Each request is handed to that loop and waited for here."""
+
+    def __init__(self, completions: AsyncChatCompletions, loop: asyncio.AbstractEventLoop) -> None:
+        self.completions = completions
+        self.loop = loop
+
+    def create(self, **kwargs: Any) -> Any:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self.loop:
+            raise RuntimeError("LoopCompletions called on its own event loop: a deadlock")
+        return asyncio.run_coroutine_threadsafe(self._create(kwargs), self.loop).result()
+
+    async def _create(self, kwargs: dict[str, Any]) -> Any:
+        return await self.completions.create(**kwargs)
+
+
+def has_token_ids(choice: Any) -> bool:
+    """Whether a Choice carries the token ids ART trains on."""
+    extra = getattr(choice, "model_extra", None) or {}
+    return all(isinstance(extra.get(field), list) for field in TOKEN_ID_FIELDS)
 
 
 def to_openai(message: Message) -> dict[str, Any]:
@@ -76,11 +118,13 @@ class RecordingAgent:
         *,
         temperature: float = 1.0,
         max_tokens: int = 512,
+        require_token_ids: bool = False,
     ) -> None:
         self.completions = completions
         self.name = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.require_token_ids = require_token_ids  # fail at the first reply, not in ART's train
         self.choices: list[Any] = []
 
     def respond(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> AgentReply:
@@ -96,6 +140,11 @@ class RecordingAgent:
             logprobs=True,
         )
         choice = response.choices[0]
+        if self.require_token_ids and not has_token_ids(choice):
+            raise RuntimeError(
+                f"the rollout server's reply has no {' or '.join(TOKEN_ID_FIELDS)}, which ART "
+                "trains on: use ART's own client (model.openai_client()) for rollouts"
+            )
         self.choices.append(choice)
         usage = getattr(response, "usage", None)
         return AgentReply(

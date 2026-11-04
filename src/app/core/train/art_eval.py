@@ -20,6 +20,7 @@ from app.core.train.art_env import prepare_art_server_env
 from app.core.train.art_grpo import (
     ArtGRPOConfig,
     art_path,
+    close_backend,
     eval_run_name,
     internal_config,
     trainable_model_kwargs,
@@ -50,20 +51,23 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
 
     name = f"{config.model_name}-baseline" if baseline else config.model_name
     backend = LocalBackend(path=art_path(run_folder / "art"))
-    run_name = eval_run_name(run_folder.name, baseline=baseline)
-    model = art.TrainableModel(
-        **trainable_model_kwargs(config, run_name, name=name),
-        _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
-    )
-    await model.register(backend)
-    step = await model.get_step()
-    server = model.openai_client()
-    endpoint = Endpoint(
-        base_url=str(server.base_url), model=model.get_inference_name(), api_key=server.api_key
-    )
-    label = f"{name} (step {step}{BITS[config.load_in_4bit]})"
-    agent = OpenAICompatAgent(chat_client(endpoint, settings, recorder, "art-vllm"), label)
-    episodes, wall = await asyncio.to_thread(
-        evaluate, tasks, lambda t, k: agent, trials=trials, recorder=recorder, arm=label
-    )
-    return episodes, wall, label, step
+    try:
+        run_name = eval_run_name(run_folder.name, baseline=baseline)
+        model = art.TrainableModel(
+            **trainable_model_kwargs(config, run_name, name=name),
+            _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
+        )
+        await model.register(backend)
+        step = await model.get_step()
+        server = model.openai_client()
+        endpoint = Endpoint(
+            base_url=str(server.base_url), model=model.get_inference_name(), api_key=server.api_key
+        )
+        label = f"{name} (step {step}{BITS[config.load_in_4bit]})"
+        agent = OpenAICompatAgent(chat_client(endpoint, settings, recorder, "art-vllm"), label)
+        episodes, wall = await asyncio.to_thread(
+            evaluate, tasks, lambda t, k: agent, trials=trials, recorder=recorder, arm=label
+        )
+        return episodes, wall, label, step
+    finally:
+        await close_backend(backend)

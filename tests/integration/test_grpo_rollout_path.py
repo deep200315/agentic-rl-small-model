@@ -1,0 +1,212 @@
+"""`train_grpo` through its whole code path on a CPU, with only ART stubbed.
+
+The eleventh smoke's rollouts ran, then ART refused to train: "Trainable Choice is missing vLLM
+prompt_token_ids/token_ids" (art/preprocessing/tokenize.py:705-709). The rollouts had used a
+plain OpenAI client, and only ART's own client attaches those ids. The process then waited on
+ART's threads until the step's time limit, since nothing closed the backend.
+
+The stand-in `art` behaves as ART 0.5.23 does where it matters here: its client is async and
+belongs to the event loop, it attaches the token ids to each Choice (or not, as the eleventh
+smoke's plain client did not), and `backend.train` refuses a Choice without them.
+"""
+
+import asyncio
+import sys
+import threading
+import time
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.core.env.kaavali import load_tasks
+from app.core.rewards.judge import KeywordJudge
+from app.core.train.art_agent import LoopCompletions
+from app.core.train.art_grpo import close_backend, train_grpo
+from app.core.train.profiles import GPUProfile, grpo_config
+from app.core.train.session import SessionClock
+from app.schemas.reward import RewardKind
+
+ART_REFUSAL = "Trainable Choice is missing vLLM prompt_token_ids/token_ids."
+
+
+def fake_art(*, token_ids: bool, train_error: str | None = None) -> dict[str, ModuleType]:
+    """`art` and `art.local` as `train_grpo` uses them; `calls` records what happened."""
+    calls: dict[str, Any] = {"closed": 0, "requests": [], "trained": [], "loops": set()}
+
+    class LocalBackend:
+        def __init__(self, *, path: str) -> None:
+            assert Path(path).is_absolute(), path
+
+        async def train(self, model: Any, groups: list[Any], **kwargs: Any) -> Any:
+            if train_error:
+                raise RuntimeError(train_error)
+            for group in groups:
+                for trajectory in group.trajectories:
+                    for item in trajectory.messages_and_choices:
+                        if isinstance(item, dict):
+                            continue
+                        extra = item.model_extra or {}
+                        if "prompt_token_ids" not in extra or "token_ids" not in extra:
+                            raise RuntimeError(ART_REFUSAL)  # tokenize.py:705-709
+                        calls["trained"].append(item)
+            return SimpleNamespace(metrics={"kl": 0.0}, step=1)
+
+        async def close(self) -> None:
+            calls["closed"] += 1
+
+    class TrainableModel:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def register(self, backend: LocalBackend) -> None:
+            pass
+
+        async def get_step(self) -> int:
+            return 0
+
+        def get_inference_name(self) -> str:
+            return str(self.kwargs["name"])
+
+        async def log(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def openai_client(self) -> Any:
+            async def create(**request: Any) -> Any:
+                calls["requests"].append(request)
+                calls["loops"].add(id(asyncio.get_running_loop()))
+                message = SimpleNamespace(content="Let me check that for you.", tool_calls=None)
+                ids = {"prompt_token_ids": [1, 2, 3], "token_ids": [4, 5]} if token_ids else {}
+                usage = SimpleNamespace(prompt_tokens=3, completion_tokens=2)
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=message, model_extra=ids)], usage=usage
+                )
+
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+    class Trajectory:
+        def __init__(self, **kwargs: Any) -> None:
+            self.messages_and_choices = kwargs["messages_and_choices"]
+
+        def finish(self) -> "Trajectory":
+            return self
+
+    class TrajectoryGroup:
+        def __init__(self, rollouts: Any) -> None:
+            self.rollouts = list(rollouts)
+            self.trajectories: list[Any] = []
+
+    async def gather_trajectory_groups(groups: list[TrajectoryGroup]) -> list[TrajectoryGroup]:
+        # All at once, as ART does; max_exceptions=0, its default: the first error propagates.
+        done = await asyncio.gather(*(asyncio.gather(*g.rollouts) for g in groups))
+        for group, trajectories in zip(groups, done, strict=True):
+            group.trajectories = list(trajectories)
+        return groups
+
+    art = ModuleType("art")
+    art.TrainableModel = TrainableModel  # type: ignore[attr-defined]
+    art.Trajectory = Trajectory  # type: ignore[attr-defined]
+    art.TrajectoryGroup = TrajectoryGroup  # type: ignore[attr-defined]
+    art.gather_trajectory_groups = gather_trajectory_groups  # type: ignore[attr-defined]
+    art.dev = SimpleNamespace(InternalModelConfig=dict)  # type: ignore[attr-defined]
+    art.calls = calls  # type: ignore[attr-defined]
+    local = ModuleType("art.local")
+    local.LocalBackend = LocalBackend  # type: ignore[attr-defined]
+    return {"art": art, "art.local": local}
+
+
+@pytest.fixture(autouse=True)
+def server_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`train_grpo` sets these for ART's server; restore them afterwards."""
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib")  # nothing to alias on this machine
+    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
+
+
+def run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modules: dict[str, ModuleType]
+) -> dict[str, Any]:
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    config = grpo_config(
+        GPUProfile.KAGGLE_T4,
+        RewardKind.VERIFIABLE,
+        steps=1,
+        tasks_per_step=2,
+        group_size=2,
+        base_model="/models/merged",
+    )
+    clock = SessionClock(started_at=time.time(), stop_after_s=3600, checkpoint_every_s=600)
+    summary = asyncio.run(
+        train_grpo(config, load_tasks()[:4], KeywordJudge(), "smoke", tmp_path / "runs", clock)
+    )
+    return {"summary": summary, **modules["art"].calls}  # type: ignore[attr-defined]
+
+
+def test_rollouts_go_through_arts_own_client_and_carry_the_token_ids_it_trains_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = run(tmp_path, monkeypatch, fake_art(token_ids=True))
+
+    assert result["summary"].final is not None and result["summary"].final.episodes == 4
+    assert result["trained"] and len(result["trained"]) == len(result["requests"])
+    assert all(r["logprobs"] is True for r in result["requests"])
+    assert len(result["loops"]) == 1  # every request ran on the one event loop that owns it
+    assert result["closed"] == 1
+
+
+def test_a_reply_without_token_ids_stops_the_first_rollout_and_closes_the_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eleventh smoke's replies, caught at the first one instead of inside ART's train."""
+    modules = fake_art(token_ids=False)
+
+    with pytest.raises(RuntimeError, match="no prompt_token_ids or token_ids"):
+        run(tmp_path, monkeypatch, modules)
+
+    calls = modules["art"].calls  # type: ignore[attr-defined]
+    assert calls["trained"] == [] and calls["closed"] == 1
+
+
+def test_an_error_inside_arts_train_still_closes_the_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modules = fake_art(token_ids=True, train_error=ART_REFUSAL)
+
+    with pytest.raises(RuntimeError, match="missing vLLM prompt_token_ids"):
+        run(tmp_path, monkeypatch, modules)
+
+    assert modules["art"].calls["closed"] == 1  # type: ignore[attr-defined]
+
+
+def test_a_backend_that_will_not_close_is_left_after_the_limit_without_hiding_the_error() -> None:
+    class Stuck:
+        async def close(self) -> None:
+            await asyncio.sleep(60)
+
+    class Broken:
+        async def close(self) -> None:
+            raise OSError("server already gone")
+
+    class Fine:
+        async def close(self) -> None:
+            pass
+
+    assert "TimeoutError" in str(asyncio.run(close_backend(Stuck(), seconds=0.05)))
+    assert "server already gone" in str(asyncio.run(close_backend(Broken())))
+    assert asyncio.run(close_backend(Fine())) is None
+
+
+def test_the_thread_bridge_refuses_its_own_loop_and_serves_any_other_thread() -> None:
+    async def create(**request: Any) -> Any:
+        return threading.get_ident(), request
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        bridge = LoopCompletions(SimpleNamespace(create=create), loop)
+        with pytest.raises(RuntimeError, match="deadlock"):
+            bridge.create(model="m")
+        served_on, request = await asyncio.to_thread(bridge.create, model="m")
+        assert served_on == threading.get_ident() and request == {"model": "m"}
+
+    asyncio.run(main())
