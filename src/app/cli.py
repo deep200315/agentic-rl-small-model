@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 import tempfile
 import traceback
 from pathlib import Path
@@ -268,6 +269,28 @@ def art_runtime_check_cmd(
         out.write_text(payload + "\n", encoding="utf-8")
     if message is not None:
         _fail(f"ART's rollout server failed its check: {message} (logs under {folder})")
+
+
+@app.command("art-runtime-hook")
+def art_runtime_hook_cmd(
+    python: Annotated[Path, typer.Option(help="ART's vLLM runtime interpreter")],
+) -> None:
+    """GPU setup: make ART's runtime bind flashinfer to the real libcudart before tilelang's
+    stub loads (src/app/core/train/art_runtime_hook.py)."""
+    from app.core.train.art_runtime_hook import HOOK_MODULE, install_hook, site_packages_of
+
+    site = site_packages_of(python)
+    for path in install_hook(site):
+        typer.echo(f"wrote {path}")
+    check = subprocess.run(
+        [str(python), "-c", f"import sys; print({HOOK_MODULE!r} in sys.modules)"],
+        capture_output=True,
+        text=True,
+        env={"ARL_CUDART_FIRST": "0"},  # the hook module loads; torch is not imported
+    )
+    if check.stdout.strip() != "True":
+        _fail(f"{python} did not load {HOOK_MODULE} at start: {check.stderr.strip()[-300:]}")
+    typer.echo(f"{HOOK_MODULE} loads at the start of {python}")
 
 
 @app.command("train-grpo")

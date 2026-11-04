@@ -16,12 +16,14 @@ also reported, so the reason always comes back (the fifth smoke's stayed in /tmp
 """
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -41,6 +43,72 @@ SERVER_TIMEOUT_S = 600
 LOG_TAIL_LINES = 80
 
 
+# Run by ART's runtime interpreter with ART's server environment: ART's vLLM plugin as vLLM loads
+# it (on CUDA it loads tilelang and its libcudart stub), then every import path known to reach
+# flashinfer.comm: the kernel warm-up (ninth smoke) and the compile backend (seventh). Prints
+# the library flashinfer's CUDA-runtime handle is bound to.
+IMPORT_PROBE = """
+import json, os, sys
+import art_vllm_runtime.patches as patches
+patches.apply_vllm_runtime_patches()
+import flashinfer.comm.cuda_ipc as ipc
+import vllm.model_executor.warmup.kernel_warmup
+import vllm.model_executor.warmup.minimax_m3_msa_warmup
+import vllm.compilation.backends
+bound = getattr(getattr(ipc.cudart, "lib", None), "_name", "") or ""
+print(json.dumps({"cudart": bound, "tilelang_loaded": "tilelang" in sys.modules,
+                  "hook_loaded": "arl_cudart_first" in sys.modules}))
+"""
+PROBE_TIMEOUT_S = 300
+
+
+class ImportProbe(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    seconds: float
+    cudart: str | None = None  # the library flashinfer's handle is bound to
+    tilelang_loaded: bool | None = None
+    hook_loaded: bool | None = None
+    error: str | None = None
+
+
+def probe_verdict(returncode: int, stdout: str, stderr: str, seconds: float) -> ImportProbe:
+    """The probe's result: it must exit 0, print its JSON line, and not be bound to a stub."""
+    lines = [line for line in stdout.splitlines() if line.startswith("{")]
+    if returncode != 0 or not lines:
+        tail = " | ".join(stderr.strip().splitlines()[-3:]) or f"exit {returncode}, no result"
+        return ImportProbe(ok=False, seconds=seconds, error=tail)
+    found = json.loads(lines[-1])
+    cudart = str(found.get("cudart") or "")
+    stub = "stub" in os.path.basename(cudart)
+    return ImportProbe(
+        ok=bool(cudart) and not stub,
+        seconds=seconds,
+        cudart=cudart,
+        tilelang_loaded=found.get("tilelang_loaded"),
+        hook_loaded=found.get("hook_loaded"),
+        error=None if cudart and not stub else f"flashinfer's CUDA-runtime handle is {cudart!r}",
+    )
+
+
+def run_import_probe(python: Path, env: dict[str, str]) -> ImportProbe:
+    """IMPORT_PROBE in ART's runtime interpreter: seconds, before any model loads."""
+    started = time.monotonic()
+    try:
+        done = subprocess.run(
+            [str(python), "-c", IMPORT_PROBE],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return ImportProbe(ok=False, seconds=PROBE_TIMEOUT_S, error="the import probe timed out")
+    seconds = round(time.monotonic() - started, 1)
+    return probe_verdict(done.returncode, done.stdout, done.stderr, seconds)
+
+
 class RuntimeCheck(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -51,6 +119,7 @@ class RuntimeCheck(BaseModel):
     drivers: DriverAliases
     art_ld_library_path: str | None  # what ART hands its server (None: not computed)
     server_env: dict[str, str | None] = {}  # ART_SERVER_ENV as ART hands it to its server
+    import_probe: ImportProbe | None = None
     driver_reachable: bool | None
     libcuda_in_ldconfig: bool
     ready_seconds: float | None = None
@@ -105,12 +174,14 @@ def _libcuda_in_ldconfig() -> bool:
     return DRIVER_LIBS[0] in cache.stdout
 
 
-def _art_server_env() -> dict[str, str]:
-    """The environment ART will hand its server, from ART's own (private) builder."""
+def _art_server_env() -> tuple[Path, dict[str, str]]:
+    """ART's runtime interpreter and the environment ART will hand its server, from ART's own
+    (private) builder."""
     from art.vllm_runtime import _vllm_runtime_subprocess_env, ensure_vllm_runtime
 
-    runtime_bin = ensure_vllm_runtime()  # setup.sh built it; this finds it in the cache
-    return {str(k): str(v) for k, v in _vllm_runtime_subprocess_env([str(runtime_bin)]).items()}
+    runtime_bin = Path(ensure_vllm_runtime())  # setup.sh built it; this finds it in the cache
+    env = _vllm_runtime_subprocess_env([str(runtime_bin)])
+    return runtime_bin.parent / "python", {str(k): str(v) for k, v in env.items()}
 
 
 async def check_rollout_runtime(
@@ -121,13 +192,13 @@ async def check_rollout_runtime(
     import art
     from art.local import LocalBackend
 
-    server_env = _art_server_env()
+    runtime_python, server_env = _art_server_env()
     art_ld = server_env.get("LD_LIBRARY_PATH", "")
     in_cache = _libcuda_in_ldconfig()
     reachable = driver_reachable(art_ld)
     runner_env = {key: server_env.get(key) for key in ART_SERVER_ENV}
     server_log = server_log_path(workdir, config.project)
-    base = {
+    base: dict[str, Any] = {
         "server_log": str(server_log),
         "reward": config.reward.value,
         "gpu_mode": config.gpu_mode,
@@ -155,6 +226,13 @@ async def check_rollout_runtime(
             **base,
             error="no libcuda.so.1 on the LD_LIBRARY_PATH ART hands its server, nor in ldconfig",
         )
+    probe = run_import_probe(
+        runtime_python, server_env | {"CUDA_VISIBLE_DEVICES": inference_gpus(config)}
+    )
+    report("art_import_probe", **probe.model_dump())
+    base["import_probe"] = probe
+    if not probe.ok:
+        return RuntimeCheck(ok=False, **base, error=f"import probe: {probe.error}")
     started = time.monotonic()
     backend = LocalBackend(path=str(workdir / "art"))
     try:

@@ -96,6 +96,8 @@ binary = ensure_vllm_runtime(progress=lambda message: print(message, file=sys.st
 print(f"ART vLLM runtime ready in {time.time() - t0:.0f} s", file=sys.stderr)
 print(Path(binary).parent / "python")')"
 echo "$runtime_python" >/tmp/arl-art-runtime-python
+# flashinfer must bind the real libcudart before ART's plugin loads tilelang's stub (ninth smoke).
+"$VENVS/project/bin/arl" art-runtime-hook --python "$runtime_python"
 "$runtime_python" -c 'import importlib.metadata as m, torch
 flags = torch._C._cuda_getArchFlags()
 print("ART runtime: vllm", m.version("vllm"), "torch", torch.__version__, "CUDA archs", flags)

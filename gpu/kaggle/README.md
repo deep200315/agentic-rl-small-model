@@ -146,6 +146,9 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     models. One more finding: the DeepSeek-V4 patches import vLLM's tilelang kernels on any CUDA
     host, which is what loads tilelang's CUDA-runtime stub. With eager mode nothing we use looks
     the runtime up that way at tensor-parallel size 1.
+- **flashinfer binds the real libcudart, on every host:** a startup hook in ART's runtime venv
+  makes flashinfer bind it before tilelang's CUDA-runtime stub loads. ART's plugin loads tilelang
+  on any CUDA machine (ninth smoke), so this is not a T4 matter either.
 - **4-bit:** every Kaggle-derived number says "4-bit". Evaluation labels read
   `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
 - **Model weights:** downloaded once, by the `weights` CPU stage, into its kernel output; the GPU
@@ -404,6 +407,23 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   - **No switch fixes it:** tilelang's light import exists only under `python -m tilelang.autodd`
     (`tilelang/env.py:343-347`), and vLLM's tilelang kernels need the full `@tilelang.jit`.
   - **Not run:** SFT, GRPO and the eval.
+  - **Fixed in code, waiting for smoke v10:**
+    - **Why tilelang stays:** ART registers its patches as a vLLM `general_plugins` entry point,
+      run in every server process. Its DeepSeek-V4 step imports
+      `vllm.models.deepseek_v4.nvidia.model` (`dsv4_patches.py:39`), which imports the tilelang
+      kernels (`nvidia/model.py:21`). Removing tilelang, or turning ART's plugin off, would
+      break ART.
+    - **The hook:** setup installs a startup hook into ART's runtime venv (`arl
+      art-runtime-hook`; `src/app/core/train/art_runtime_hook.py`). A `.pth` file imports torch,
+      which maps the real libcudart, and then `flashinfer.comm`, which binds to it, before vLLM
+      loads any plugin. ART, vLLM and flashinfer are untouched; `ARL_CUDART_FIRST=0` turns it off.
+    - **The import probe**, about 10 to 30 s and before any model loads, runs in ART's runtime
+      interpreter with ART's server environment:
+      - ART's plugin as vLLM loads it, which loads tilelang;
+      - `flashinfer.comm`, vLLM's kernel warm-up modules (the ninth smoke's path) and its compile
+        backend (the seventh's);
+      - it reports the library flashinfer's handle is bound to, and stops the check if that is
+        the stub or an import fails.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

@@ -20,10 +20,54 @@ from typer.testing import CliRunner
 from app.cli import app
 
 ENGINE_ERROR = "RuntimeError: CUDA error: no kernel image is available for execution"
+REAL_CUDART = "/rt/.venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13"
+STUB_CUDART = "/rt/.venv/lib/python3.12/site-packages/tilelang/lib/libcudart_stub.so"
+FAKE_PACKAGES = {
+    # ART's plugin loads tilelang on CUDA; flashinfer binds its handle on import.
+    "art_vllm_runtime/__init__.py": "",
+    "art_vllm_runtime/patches.py": (
+        "import sys, types\n"
+        "def apply_vllm_runtime_patches():\n"
+        "    sys.modules['tilelang'] = types.ModuleType('tilelang')\n"
+    ),
+    "flashinfer/__init__.py": "",
+    "flashinfer/comm/__init__.py": "",
+    "flashinfer/comm/cuda_ipc.py": (
+        "import os, types\n"
+        "if os.environ['FAKE_CUDART'] == 'raise':\n"
+        "    raise AttributeError('libcudart_stub.so: undefined symbol: cudaDeviceReset')\n"
+        "lib = types.SimpleNamespace(_name=os.environ['FAKE_CUDART'])\n"
+        "cudart = types.SimpleNamespace(lib=lib)\n"
+    ),
+    "vllm/__init__.py": "",
+    "vllm/model_executor/__init__.py": "",
+    "vllm/model_executor/warmup/__init__.py": "",
+    "vllm/model_executor/warmup/kernel_warmup.py": "",
+    "vllm/model_executor/warmup/minimax_m3_msa_warmup.py": "import flashinfer.comm.cuda_ipc\n",
+    "vllm/compilation/__init__.py": "",
+    "vllm/compilation/backends.py": "import flashinfer.comm.cuda_ipc\n",
+}
+
+
+def fake_runtime(root: Path) -> tuple[Path, Path]:
+    """ART's runtime venv as the probe uses it: an interpreter (this one) and its packages."""
+    server = root / "runtime" / ".venv" / "bin" / "art-vllm-runtime-server"
+    server.parent.mkdir(parents=True)
+    server.write_text("")
+    (server.parent / "python").symlink_to(sys.executable)
+    packages = root / "runtime-packages"
+    for name, source in FAKE_PACKAGES.items():
+        (packages / name).parent.mkdir(parents=True, exist_ok=True)
+        (packages / name).write_text(source)
+    return server, packages
 
 
 def fake_art(
-    driver_dir: Path, *, server: str, drops: tuple[str, ...] = ()
+    driver_dir: Path,
+    *,
+    server: str,
+    drops: tuple[str, ...] = (),
+    cudart: str = REAL_CUDART,
 ) -> dict[str, ModuleType]:
     """`art`, `art.local` and `art.vllm_runtime` as the check uses them. server: fail | answer;
     `drops`: variables the fake server environment loses (ART copies os.environ)."""
@@ -71,11 +115,16 @@ def fake_art(
     local = ModuleType("art.local")
     local.LocalBackend = LocalBackend  # type: ignore[attr-defined]
     runtime = ModuleType("art.vllm_runtime")
-    runtime.ensure_vllm_runtime = lambda: Path("/rt/.venv/bin/art-vllm-runtime-server")  # type: ignore[attr-defined]
+    runtime_bin, packages = fake_runtime(driver_dir.parent)
+    runtime.ensure_vllm_runtime = lambda: runtime_bin  # type: ignore[attr-defined]
 
     def server_env(cmd: list[str]) -> dict[str, str]:  # like ART: a copy of os.environ
         env = {k: v for k, v in os.environ.items() if k not in drops}
-        return env | {"LD_LIBRARY_PATH": f"/rt/nvidia/cu13/lib:{driver_dir}"}
+        return env | {
+            "LD_LIBRARY_PATH": f"/rt/nvidia/cu13/lib:{driver_dir}",
+            "PYTHONPATH": str(packages),
+            "FAKE_CUDART": cudart,
+        }
 
     runtime._vllm_runtime_subprocess_env = server_env  # type: ignore[attr-defined]
     return {"art": art, "art.local": local, "art.vllm_runtime": runtime}
@@ -150,6 +199,8 @@ def test_a_server_that_answers_passes_and_is_stopped(
     assert result.exit_code == 0, result.output
     check = json.loads(out.read_text())
     assert (check["ok"], check["reply"], check["completion_tokens"]) == (True, "ready", 2)
+    probe = check["import_probe"]
+    assert probe["ok"] and probe["cudart"] == REAL_CUDART and probe["tilelang_loaded"] is True
     assert check["ready_seconds"] is not None and check["server_log_tail"] == []
     request = modules["art"].calls["request"]  # type: ignore[attr-defined]
     assert request["max_tokens"] == 8 and request["model"] == "bank-verifiable"
@@ -188,3 +239,26 @@ def test_a_server_environment_without_the_v1_runner_stops_before_any_model_loads
     assert "VLLM_USE_V2_MODEL_RUNNER" in check["error"]
     assert modules["art"].calls["closed"] == 0  # type: ignore[attr-defined]
     assert validate_run(run_dir).ok
+
+
+@pytest.mark.parametrize(
+    ("cudart", "message"),
+    [
+        (STUB_CUDART, "libcudart_stub.so"),  # bound to tilelang's stub
+        ("raise", "undefined symbol: cudaDeviceReset"),  # the ninth smoke's import error
+    ],
+)
+def test_a_flashinfer_bound_to_the_stub_stops_before_any_model_loads(
+    tmp_path: Path, stage: Path, monkeypatch: pytest.MonkeyPatch, cudart: str, message: str
+) -> None:
+    modules = fake_art(stage, server="answer", cudart=cudart)
+    install(monkeypatch, modules)
+
+    result, out, run_dir = invoke(tmp_path)
+
+    assert result.exit_code == 1
+    check = json.loads(out.read_text())
+    assert check["import_probe"]["ok"] is False and message in check["error"]
+    assert modules["art"].calls["closed"] == 0  # type: ignore[attr-defined]
+    assert validate_run(run_dir).ok
+    assert "art_import_probe" in events(run_dir)
