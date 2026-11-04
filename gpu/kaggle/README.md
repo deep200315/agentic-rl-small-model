@@ -344,6 +344,30 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       (`compilation/decorators.py`, `do_not_compile`), so `flashinfer.comm` is never imported.
     - The cost: no CUDA graphs or compiled kernels for rollouts. The smoke's GRPO step time will
       measure it.
+- **Eighth smoke, 2026-11-04 (kernel v8, C `9a37dbb`, eager vLLM): eager mode got past the compile path; the engine then failed in vLLM's memory-profiling run, inside ART's own patch.**
+  - **Time:** 11:42–11:51 UTC, 0.151 h; the week stood at 3.41 of 30 GPU-h after it.
+  - **The check's run:** runlog `art-check-20261104-114854-a614`, valid, failed.
+  - **The engine got further:** it logged "Enforce eager set, disabling torch.compile and
+    CUDAGraphs" and "Using V2 Model Runner", and loaded the model (GPU 1 peak 8,781 MiB).
+  - **vLLM's error:** `KeyError: 'req_0_98f2f9a5d869a0b9'`, raised in `determine_available_memory`
+    → `profile_run` → `_dummy_run` (`vllm/v1/worker/gpu/model_runner.py:559`) → ART's patched
+    `execute_model` (`art_vllm_runtime/policy_spans.py:720`) → `_policy_context_from_runner`
+    (line 1946).
+  - **Why:** ART's patch looks up every request id in the batch in
+    `scheduler_output.num_scheduled_tokens`. vLLM's dummy profile run lists `_dummy_req_{i}`
+    there (`model_runner.py:505-565`), but its batch holds `req_0_<hash>`.
+  - **When it happens:** every engine start. vLLM 0.25.1 picks the V2 runner by default for
+    dense generation models whenever Triton is present (`config/vllm.py:519-574`), and Qwen3-4B
+    is dense. Eager mode did not cause it; compile mode never reached this step.
+  - **The V1 runner:** its dummy run never calls `execute_model` (`gpu_model_runner.py`,
+    `_dummy_run`; `profile_run` at line 6350), so ART's patch sees only real batches there.
+  - **Proposed fix, not made yet:**
+    - set `VLLM_USE_V2_MODEL_RUNNER=0` (`vllm/envs.py:1867`) in this process's environment
+      before ART starts its server, next to the driver aliases. ART's own copy of the
+      environment carries it to the server, so ART is not patched;
+    - keep eager mode;
+    - a unit test, plus a GPU-host test through ART's real environment builder.
+  - **Not run:** SFT, GRPO and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
