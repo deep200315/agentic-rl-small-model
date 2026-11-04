@@ -5,10 +5,10 @@
 - `kaggle-t4`: Kaggle's free 2x T4 16 GB (sm_75: fp16 only). An Unsloth 4-bit base with a LoRA
   in fp16. SFT: one conversation per micro-batch, 16 accumulated (the same 16 per step), capped
   at 3,072 tokens (the longest of the 280 training conversations is 2,644 with Qwen3's
-  tokenizer), stopped after step 1 above 13 GiB. GRPO: 4,096-token context. The verifiable run
-  puts the rollout server on the second T4
-  (dedicated); the judge and mix runs keep training and rollouts on the first T4 (shared) and
-  serve the judge on the second.
+  tokenizer), stopped after step 1 above 13 GiB. GRPO: 4,096-token context, with ART's vLLM in
+  eager mode (no torch.compile or CUDA graphs: the compile path cannot start on the T4). The
+  verifiable run puts the rollout server on the second T4 (dedicated); the judge and mix runs
+  keep training and rollouts on the first T4 (shared) and serve the judge on the second.
 """
 
 from enum import StrEnum
@@ -41,7 +41,13 @@ def sft_config(profile: GPUProfile, **overrides: Any) -> SFTRunConfig:
 def grpo_config(profile: GPUProfile, reward: RewardKind, **overrides: Any) -> ArtGRPOConfig:
     defaults: dict[str, Any] = {}
     if profile is GPUProfile.KAGGLE_T4:
-        defaults = {"load_in_4bit": True, "max_seq_length": 4096, "precision": "fp16"}
+        # Eager vLLM: the compile path cannot start on the T4 (see ArtGRPOConfig.enforce_eager).
+        defaults = {
+            "load_in_4bit": True,
+            "max_seq_length": 4096,
+            "precision": "fp16",
+            "enforce_eager": True,
+        }
         if reward is RewardKind.VERIFIABLE:  # no judge: the second T4 serves rollouts
             defaults |= {"gpu_mode": "dedicated", "gpu_memory_utilization": 0.80}
         else:  # the judge takes the second T4

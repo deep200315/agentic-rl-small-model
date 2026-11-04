@@ -127,6 +127,14 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   search 2026-11-03"). `stage.sh` sets these as the defaults of `ARL_GPU_USD_PER_HOUR` and
   `ARL_GPU_PRICE_SOURCE`. Every such number is labelled "priced at a reference L4 rate; training
   ran on free Kaggle T4".
+- **Eager vLLM:** on the T4, ART's rollout server runs vLLM with `enforce_eager=True`, so there
+  is no `torch.compile` and no CUDA graphs.
+  - **Why:** vLLM's compile path imports `flashinfer.comm`, which loaded tilelang's CUDA-runtime
+    stub, and the engine could not start (seventh smoke).
+  - **What eager mode does:** in vLLM 0.25.1 it sets the compilation mode and the CUDA-graph mode
+    to none (`config/vllm.py:1095-1101`), and the model never builds that backend.
+  - **The cost:** rollouts are slower, by however much the smoke's GRPO step time shows; the
+    compiled modes help little on a T4. The method does not change.
 - **4-bit:** every Kaggle-derived number says "4-bit". Evaluation labels read
   `bank-<reward> (step N, 4-bit)`, and the GRPO run's trainer reads "LoRA on a 4-bit base, fp16".
 - **Model weights:** downloaded once, by the `weights` CPU stage, into its kernel output; the GPU
@@ -328,8 +336,8 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       library from tilelang's stub instead of the real one.
   - **The engine settings logged:** `enforce_eager=False`, dtype float16, max length 4,096.
   - **Not run:** SFT, GRPO and the eval.
-  - **Proposed fix, not made yet:** set `enforce_eager=True` in ART's engine arguments on the T4
-    profile.
+  - **Fix, now made:** set `enforce_eager=True` in ART's engine arguments on the T4 profile, for
+    all three rewards (`grpo_config`, then `internal_config`).
     - In vLLM 0.25.1 that sets the compilation mode and the CUDA-graph mode to none
       (`config/vllm.py:1095-1101`).
     - The model's compile wrapper then returns before building that backend

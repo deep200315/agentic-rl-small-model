@@ -66,6 +66,10 @@ class ArtGRPOConfig(BaseModel):
     hacking_threshold: Annotated[float, Field(ge=0, le=1)] = 0.5
     # Share of GPU memory for ART's vLLM; the rest is left for training (and a judge, if any).
     gpu_memory_utilization: Annotated[float, Field(gt=0, le=0.95)] = 0.50
+    # vLLM without torch.compile or CUDA graphs. On Kaggle's T4 the compile path loads
+    # tilelang's CUDA-runtime stub through flashinfer and the engine cannot start (the seventh
+    # smoke); eager mode never reaches it (vLLM 0.25.1 config/vllm.py:1095-1101).
+    enforce_eager: bool = False
     # Unsloth 4-bit base (16 GB cards such as Kaggle's T4). ART loads 4-bit by default, so the
     # 80 GB profile turns it off explicitly.
     load_in_4bit: bool = False
@@ -104,6 +108,8 @@ def internal_config(config: ArtGRPOConfig) -> dict[str, Any]:
         "gpu_memory_utilization": config.gpu_memory_utilization,
         "max_model_len": config.max_seq_length,  # else vLLM sizes for the model's full context
     }
+    if config.enforce_eager:  # an ART engine argument (art/dev/engine.py:54)
+        engine["enforce_eager"] = True
     internal: dict[str, Any] = {
         "init_args": {"load_in_4bit": config.load_in_4bit, "max_seq_length": config.max_seq_length},
         "engine_args": engine,

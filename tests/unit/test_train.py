@@ -15,6 +15,7 @@ from app.core.train.art_grpo import (
     LOSS_FN,
     ArtGRPOConfig,
     eval_run_name,
+    internal_config,
     train_kwargs,
     trainable_model_kwargs,
 )
@@ -322,3 +323,17 @@ def test_every_grpo_step_trains_with_the_clipped_ppo_loss() -> None:
     config = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.MIX)
     assert LOSS_FN == "ppo" and config.loss_fn == "ppo"
     assert train_kwargs(config) == {"learning_rate": config.learning_rate, "loss_fn": "ppo"}
+
+
+@pytest.mark.parametrize("reward", list(RewardKind))
+def test_the_t4_profile_runs_arts_vllm_eagerly_for_every_reward(reward: RewardKind) -> None:
+    """The seventh smoke: vLLM's torch.compile path loaded tilelang's CUDA-runtime stub and the
+    engine could not start on the T4. Eager mode never builds that backend."""
+    engine = internal_config(grpo_config(GPUProfile.KAGGLE_T4, reward))["engine_args"]
+    assert engine["enforce_eager"] is True
+    assert engine["dtype"] == "half" and engine["max_model_len"] == 4096
+
+
+def test_the_a100_profile_keeps_vllms_compiled_engine() -> None:
+    engine = internal_config(grpo_config(GPUProfile.A100, RewardKind.VERIFIABLE))["engine_args"]
+    assert "enforce_eager" not in engine
