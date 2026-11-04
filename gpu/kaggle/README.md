@@ -260,6 +260,19 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       - without the aliases, the server's path loses the driver;
       - with them, `libcuda.so.1` is reachable;
       - `tests/gpu` repeats this on the GPU host and in the CPU check.
+- **Fifth smoke, 2026-11-04 (kernel v5, clean clones: C `e8ddfd2`, Kaavali `ee0d853`, vastgpu `c0b5f54`): the fail-fast check stopped it before SFT, as designed.**
+  - **Time:** 10:37–10:44 UTC, 0.113 h; the week stood at about 3.0 of 30 GPU-h after it.
+  - **Setup:** ART's runtime built in 67 s, preflight 3 s, the weight copy 52 s.
+  - **The driver fix worked:** `/usr/local/nvidia/lib64` holds the driver, it is not in
+    `ldconfig`, and its alias made `libcuda.so.1` reachable from the environment ART hands its
+    server. That confirms the v4 diagnosis.
+  - **The failure:** the server started on GPU 1 and loaded the model (GPU 1 peak 8,135 MiB;
+    GPU 0 peak 3,067 MiB, the 4-bit trainer). Then vLLM reported "Engine core initialization
+    failed".
+  - **Not known:** the engine's own error. vLLM's log (`vllm-runtime.log`) was written under
+    the check's working folder in `/tmp`, outside the saved output, so it did not come back.
+  - **No runlog run:** the check does not open one, so `runlog validate` had nothing to read.
+  - **Not run:** SFT, GRPO and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
