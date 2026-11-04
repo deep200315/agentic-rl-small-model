@@ -122,6 +122,20 @@ def internal_config(config: ArtGRPOConfig) -> dict[str, Any]:
     return internal
 
 
+def art_path(folder: Path) -> str:
+    """ART's backend folder, absolute. ART runs its vLLM server in its runtime's own folder
+    (art/vllm_runtime.py:591-596, `_vllm_runtime_subprocess_cwd`) and hands it paths under this
+    one (LoRA checkpoints, logs), so a relative folder does not resolve there: the tenth smoke's
+    "No adapter found for gpu/results-kaggle-smoke/...". Kaggle's results folders are relative."""
+    return str(folder.resolve())
+
+
+def model_source(base_model: str) -> str:
+    """A local model folder made absolute, for the same reason; a Hugging Face id unchanged."""
+    local = Path(base_model)
+    return str(local.resolve()) if local.exists() else base_model
+
+
 def trainable_model_kwargs(
     config: ArtGRPOConfig, run_name: str, *, name: str | None = None
 ) -> dict[str, Any]:
@@ -136,7 +150,7 @@ def trainable_model_kwargs(
         "name": name or config.model_name,
         "run_name": run_name,
         "project": config.project,
-        "base_model": config.base_model,
+        "base_model": model_source(config.base_model),
     }
 
 
@@ -225,7 +239,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     if recorder is not None:
         log_event(recorder, "info", "art_driver_env", drivers.model_dump())
     folder = runs_dir / run_id
-    backend = LocalBackend(path=str(folder / "art"))
+    backend = LocalBackend(path=art_path(folder / "art"))
     model = art.TrainableModel(
         **trainable_model_kwargs(config, run_id),
         _internal_config=art.dev.InternalModelConfig(**internal_config(config)),

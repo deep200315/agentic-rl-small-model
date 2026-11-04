@@ -33,7 +33,12 @@ from app.core.train.art_env import (
     DriverAliases,
     prepare_art_server_env,
 )
-from app.core.train.art_grpo import ArtGRPOConfig, internal_config, trainable_model_kwargs
+from app.core.train.art_grpo import (
+    ArtGRPOConfig,
+    art_path,
+    internal_config,
+    trainable_model_kwargs,
+)
 
 RUN_NAME = "preflight"
 PROMPT = "Reply with the single word: ready."
@@ -197,7 +202,7 @@ async def check_rollout_runtime(
     in_cache = _libcuda_in_ldconfig()
     reachable = driver_reachable(art_ld)
     runner_env = {key: server_env.get(key) for key in ART_SERVER_ENV}
-    server_log = server_log_path(workdir, config.project)
+    server_log = server_log_path(workdir.resolve(), config.project)
     base: dict[str, Any] = {
         "server_log": str(server_log),
         "reward": config.reward.value,
@@ -234,7 +239,7 @@ async def check_rollout_runtime(
     if not probe.ok:
         return RuntimeCheck(ok=False, **base, error=f"import probe: {probe.error}")
     started = time.monotonic()
-    backend = LocalBackend(path=str(workdir / "art"))
+    backend = LocalBackend(path=art_path(workdir / "art"))
     try:
         model = art.TrainableModel(
             **trainable_model_kwargs(config, RUN_NAME),

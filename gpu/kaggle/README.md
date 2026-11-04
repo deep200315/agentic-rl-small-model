@@ -438,8 +438,10 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
   - **Where else:** GRPO (`art_grpo.py:228`) and the eval (`art_eval.py:51`) build ART's backend
     from the same relative results folders (`ARL_RUNS_DIR="$SMOKE/runlog"`); v4's GRPO path was
     relative too. They would fail the same way.
-  - **Proposed fix, not made yet:** resolve ART's folder to an absolute path in all three places,
-    with a test that ART is handed an absolute path.
+  - **Fix, now made:** every path ART receives is made absolute first. That covers the backend
+    folder in GRPO, the eval and the check (`art_grpo.art_path`), and a local base model
+    (`model_source`; a Hugging Face id is left alone). A test writes ART's checkpoint layout from
+    our folder and reads it back from a different working directory, standing in for ART's.
   - **Not run:** SFT, GRPO and the eval.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,

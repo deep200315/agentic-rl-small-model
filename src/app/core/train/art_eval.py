@@ -19,6 +19,7 @@ from app.core.runlog_io import Recorder, log_event
 from app.core.train.art_env import prepare_art_server_env
 from app.core.train.art_grpo import (
     ArtGRPOConfig,
+    art_path,
     eval_run_name,
     internal_config,
     trainable_model_kwargs,
@@ -48,7 +49,7 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
         log_event(recorder, "info", "art_driver_env", drivers.model_dump())
 
     name = f"{config.model_name}-baseline" if baseline else config.model_name
-    backend = LocalBackend(path=str(run_folder / "art"))
+    backend = LocalBackend(path=art_path(run_folder / "art"))
     run_name = eval_run_name(run_folder.name, baseline=baseline)
     model = art.TrainableModel(
         **trainable_model_kwargs(config, run_name, name=name),

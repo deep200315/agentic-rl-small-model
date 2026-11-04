@@ -75,6 +75,8 @@ def fake_art(
 
     class LocalBackend:
         def __init__(self, *, path: str) -> None:
+            # ART's server runs in its runtime's folder, so a relative path would not resolve.
+            assert Path(path).is_absolute(), path
             self.path = Path(path)
 
         async def close(self) -> None:
