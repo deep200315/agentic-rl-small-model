@@ -128,3 +128,23 @@ def test_a_step_stopped_at_its_cap_says_so_and_fails_the_stage(tmp_path: Path) -
     assert result.returncode == 124
     assert "stopped after 3000 s, the time limit: sh -c exit 124" in result.stderr
     assert "after" not in result.stdout
+
+
+def test_the_art_check_writes_its_logs_inside_the_stages_output(tmp_path: Path) -> None:
+    """`art_check` hands the CLI an --out inside the logs folder and no /tmp working folder,
+    so ART's server log comes back with the pull (the fifth smoke's did not)."""
+    train_arl = tmp_path / "train-arl"
+    train_arl.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    train_arl.chmod(0o755)
+    body = f"""TRAIN_ARL={train_arl}
+PROFILE=(--profile kaggle-t4)
+BASE_MODEL=/tmp/arl-weights/qwen3
+{functions("art_check")}
+art_check verifiable gpu/results-kaggle-smoke/logs
+"""
+    result = bash(tmp_path, body)
+    args = result.stdout.split()
+    assert result.returncode == 0, result.stderr
+    assert args[:5] == ["art-runtime-check", "--profile", "kaggle-t4", "--reward", "verifiable"]
+    assert args[args.index("--out") + 1] == "gpu/results-kaggle-smoke/logs/art-runtime-check.json"
+    assert "--workdir" not in args and not any(a.startswith("/tmp/arl-art") for a in args)

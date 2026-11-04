@@ -9,11 +9,15 @@ to see its GPU. This check runs first in the stages. It:
    split and CUDA_VISIBLE_DEVICES, and the same internal config. That starts the server;
 4. asks the server for a few tokens through ART's own client;
 5. closes the backend, which stops the server.
-A failure costs the model load and nothing else.
+A failure costs the model load and nothing else. ART writes the server's stdout and stderr,
+vLLM's engine included, to `<model dir>/logs/vllm-runtime.log` (art/vllm_runtime.py:389-405);
+the working folder is inside the stage's saved output, and on a failure the end of that log is
+also reported, so the reason always comes back (the fifth smoke's stayed in /tmp).
 """
 
 import asyncio
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -29,6 +33,7 @@ PROMPT = "Reply with the single word: ready."
 # ART waits up to 20 min for its server by default (ART_DEDICATED_VLLM_TIMEOUT); a check that
 # should take two minutes gives up sooner.
 SERVER_TIMEOUT_S = 600
+LOG_TAIL_LINES = 80
 
 
 class RuntimeCheck(BaseModel):
@@ -46,6 +51,29 @@ class RuntimeCheck(BaseModel):
     reply: str | None = None
     completion_tokens: int | None = None
     error: str | None = None
+    server_log: str  # ART's vLLM server log (stdout and stderr), inside the saved output
+    server_log_tail: list[str] = []  # its last lines, on a failure
+
+
+def check_workdir(workdir: Path | None, out: Path | None) -> Path:
+    """ART's working folder for the check: given, else next to the JSON result (so inside the
+    stage's saved output), else ./art-check."""
+    if workdir is not None:
+        return workdir
+    return out.parent / "art-check" if out is not None else Path("art-check")
+
+
+def server_log_path(workdir: Path, project: str, run_name: str = RUN_NAME) -> Path:
+    """Where ART writes the server's log: `<art path>/<project>/models/<run_name>/logs/
+    vllm-runtime.log` (art/utils/output_dirs.py:21, art/vllm_runtime.py:389-391)."""
+    return workdir / "art" / project / "models" / run_name / "logs" / "vllm-runtime.log"
+
+
+def log_tail(path: Path, lines: int = LOG_TAIL_LINES) -> list[str]:
+    """The last `lines` lines of a log, or nothing if it was never written."""
+    if not path.is_file():
+        return []
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
 
 
 def inference_gpus(config: ArtGRPOConfig) -> str:
@@ -91,7 +119,9 @@ async def check_rollout_runtime(  # pragma: no cover - needs a GPU and ART
     art_ld = _art_server_ld_library_path()
     in_cache = _libcuda_in_ldconfig()
     reachable = driver_reachable(art_ld) if art_ld is not None else None
+    server_log = server_log_path(workdir, config.project)
     base = {
+        "server_log": str(server_log),
         "reward": config.reward.value,
         "gpu_mode": config.gpu_mode,
         "inference_gpus": inference_gpus(config),
@@ -129,10 +159,16 @@ async def check_rollout_runtime(  # pragma: no cover - needs a GPU and ART
         )
         text = reply.choices[0].message.content or ""
         tokens = reply.usage.completion_tokens if reply.usage else 0
-    except Exception as exc:
-        return RuntimeCheck(ok=False, **base, error=f"{type(exc).__name__}: {exc}")
+    except Exception as exc:  # ART stops a server that failed to start before it raises
+        tail = log_tail(server_log)
+        report("art_server_log_tail", path=str(server_log), lines=tail)
+        return RuntimeCheck(
+            ok=False, **base, error=f"{type(exc).__name__}: {exc}", server_log_tail=tail
+        )
     finally:
         await backend.close()  # stops the server (LocalBackend._close_local_backend)
+        # Keep the logs; the throwaway adapter is not worth pulling back.
+        shutil.rmtree(server_log.parents[1] / "checkpoints", ignore_errors=True)
     return RuntimeCheck(
         ok=tokens > 0,
         **base,

@@ -273,6 +273,21 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     the check's working folder in `/tmp`, outside the saved output, so it did not come back.
   - **No runlog run:** the check does not open one, so `runlog validate` had nothing to read.
   - **Not run:** SFT, GRPO and the eval.
+  - **Fixed in code, waiting for smoke v6:**
+    - **Where the log goes:** the check's ART working folder is now `logs/art-check`, next to
+      its JSON result inside the saved output. There ART writes the server's stdout and stderr,
+      vLLM's engine included, to `art/arl-bank/models/preflight/logs/vllm-runtime.log`.
+    - **On failure:** the last 80 lines of that log also go into the kernel log, the runlog run
+      and the JSON.
+    - **Runlog:** the check is now its own runlog run (experiment `preflight`), closed as failed
+      on a failure.
+    - **Aliases:** a driver folder listed twice gets one alias.
+    - **Output size:** the check deletes its throwaway adapter and keeps the logs.
+    - **Tests:**
+      - the stage passes an `--out` inside the logs folder and no `/tmp` folder;
+      - the log path follows `--out`;
+      - on the GPU host, the path equals ART's own `get_model_dir` plus `logs/vllm-runtime.log`.
+        I also checked that against ART 0.5.23 locally.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

@@ -46,7 +46,8 @@ def plan_driver_aliases(
         raise ValueError(f"{alias_root} contains {ART_DROPS!r}: ART would drop the aliases too")
     entries = [entry for entry in ld_library_path.split(os.pathsep) if entry]
     driver_dirs = [e for e in entries if any(has_file(Path(e) / lib) for lib in DRIVER_LIBS)]
-    hidden = [d for d in driver_dirs if not art_keeps(d)]
+    # Once per directory: Kaggle's LD_LIBRARY_PATH lists /usr/local/nvidia/lib64 twice.
+    hidden = list(dict.fromkeys(d for d in driver_dirs if not art_keeps(d)))
     aliases = {str(alias_root / f"driver-{i}"): d for i, d in enumerate(hidden)}
     return DriverAliases(
         driver_dirs=driver_dirs,

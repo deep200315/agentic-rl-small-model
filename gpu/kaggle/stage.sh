@@ -227,9 +227,11 @@ evaluate() { # reward [--baseline]
 
 art_check() { # reward logs-dir: ART's rollout server started exactly as GRPO will start it, a
   # few tokens, stopped (src/app/core/train/art_preflight.py). First, so a server that cannot
-  # start (the fourth smoke) costs a model load, not SFT.
+  # start (the fourth smoke) costs a model load, not SFT. ART's working folder, and with it the
+  # server's own log (vLLM's engine included), goes to logs-dir/art-check, which the pull brings
+  # back; the fifth smoke's stayed in /tmp.
   bounded "$TRAIN_ARL" art-runtime-check "${PROFILE[@]}" --reward "$1" --base-model "$BASE_MODEL" \
-    --workdir /tmp/arl-art-check --out "$2/art-runtime-check.json"
+    --out "$2/art-runtime-check.json"
 }
 
 judge_args() { # the judge's `vllm serve` arguments, one per line (judge, and the CPU check)

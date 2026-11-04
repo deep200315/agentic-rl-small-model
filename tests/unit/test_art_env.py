@@ -17,7 +17,13 @@ from app.core.train.art_env import (
     art_keeps,
     plan_driver_aliases,
 )
-from app.core.train.art_preflight import driver_reachable, inference_gpus
+from app.core.train.art_preflight import (
+    check_workdir,
+    driver_reachable,
+    inference_gpus,
+    log_tail,
+    server_log_path,
+)
 from app.core.train.profiles import GPUProfile, grpo_config
 from app.schemas.reward import RewardKind
 
@@ -91,3 +97,28 @@ def test_aliases_are_real_symlinks_and_rerunning_replaces_them(tmp_path: Path) -
     assert env["LD_LIBRARY_PATH"].startswith(f"{alias}:")
     assert list(again.aliases) == [alias] and Path(alias).is_symlink()
     assert driver_reachable(art_server_env(env, "1")["LD_LIBRARY_PATH"])
+
+
+def test_a_driver_listed_twice_gets_one_alias() -> None:
+    """Kaggle's LD_LIBRARY_PATH lists /usr/local/nvidia/lib64 twice (the fifth smoke)."""
+    plan = plan_driver_aliases(f"{KAGGLE}:{DRIVER}", Path("/tmp/a"), has_driver)
+    assert plan.aliases == {"/tmp/a/driver-0": DRIVER}
+
+
+def test_the_checks_server_log_lands_inside_the_saved_output() -> None:
+    """The fifth smoke's vLLM log stayed in /tmp: the working folder now follows --out."""
+    out = Path("gpu/results-kaggle-smoke/logs/art-runtime-check.json")
+    workdir = check_workdir(None, out)
+    assert workdir == Path("gpu/results-kaggle-smoke/logs/art-check")
+    assert server_log_path(workdir, "arl-bank") == workdir / (
+        "art/arl-bank/models/preflight/logs/vllm-runtime.log"
+    )
+    assert check_workdir(Path("/elsewhere"), out) == Path("/elsewhere")
+    assert check_workdir(None, None) == Path("art-check")
+
+
+def test_log_tail_returns_the_last_lines_or_nothing(tmp_path: Path) -> None:
+    log = tmp_path / "vllm-runtime.log"
+    assert log_tail(log) == []
+    log.write_text("".join(f"line {i}\n" for i in range(100)))
+    assert log_tail(log, 3) == ["line 97", "line 98", "line 99"]

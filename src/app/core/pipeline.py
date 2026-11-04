@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from pydantic import JsonValue
 from runlog import ModelRef, PriceTable
@@ -56,6 +57,7 @@ from app.core.sft.data import scripted_records, write_records
 from app.core.train.art_eval import evaluate_checkpoint
 from app.core.train.art_grpo import ArtGRPOConfig
 from app.core.train.art_grpo import train_grpo as grpo_trainer
+from app.core.train.art_preflight import RuntimeCheck
 from app.core.train.session import SessionClock
 from app.core.train.sft import SFTRunConfig
 from app.core.train.sft import train_sft as sft_trainer
@@ -128,6 +130,49 @@ def gpu_sft(settings: Settings, config: SFTRunConfig) -> Path | None:
     ) as recorder:
         clock = SessionClock.from_settings(settings)
         return sft_trainer(config, run_id, runs_dir(settings), clock, recorder)
+
+
+class ArtCheckFailed(RuntimeError):
+    """ART's rollout server failed `gpu_art_check`; the runlog run is closed as failed."""
+
+    def __init__(self, result: RuntimeCheck) -> None:
+        super().__init__(result.error or "failed")
+        self.result = result
+
+
+def gpu_art_check(
+    settings: Settings,
+    config: ArtGRPOConfig,
+    workdir: Path,
+    echo: Callable[[str], None],
+) -> RuntimeCheck:  # pragma: no cover - needs a GPU and ART
+    """GPU: ART's rollout server started as GRPO will start it, inside a runlog run (experiment
+    `preflight`: one short local generation, no paid calls). Raises ArtCheckFailed."""
+    from app.core.train.art_preflight import run_check
+
+    with open_run(
+        settings,
+        budget(settings),
+        experiment="preflight",
+        run_id=new_run_id("art-check"),
+        config=config,
+        seed=config.seed,
+        models={"policy": ModelRef(provider="art-vllm", deployment=config.base_model)},
+        budget_note="one short generation on this GPU through ART's server: no paid calls",
+    ) as recorder:
+
+        def report(event: str, **fields: Any) -> None:
+            echo(json.dumps({"event": event, **fields}, default=str))
+            if event == "art_server_log_tail":
+                recorder.run.log("error", event, **fields)
+            else:
+                recorder.run.log("info", event, **fields)
+
+        result = run_check(config, workdir, report)
+        report("art_runtime_check", **result.model_dump(exclude={"drivers", "server_log_tail"}))
+        if not result.ok:
+            raise ArtCheckFailed(result)
+    return result
 
 
 def check_resume(folder: Path, config: ArtGRPOConfig) -> None:

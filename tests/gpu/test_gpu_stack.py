@@ -120,6 +120,22 @@ def test_arts_own_server_environment_keeps_the_aliased_driver(
     assert driver_reachable(after)
 
 
+def test_the_checks_server_log_path_is_where_art_writes_it(tmp_path: Path) -> None:
+    """ART's own model folder for the check (art/utils/output_dirs.py) plus logs/
+    vllm-runtime.log is the file `art-runtime-check` reports. Needs no GPU."""
+    art = gpu_library("art")
+    from art.utils.output_dirs import get_model_dir
+
+    from app.core.train.art_grpo import ArtGRPOConfig, trainable_model_kwargs
+    from app.core.train.art_preflight import RUN_NAME, server_log_path
+    from app.schemas.reward import RewardKind
+
+    config = ArtGRPOConfig(reward=RewardKind.VERIFIABLE)
+    model = art.TrainableModel(**trainable_model_kwargs(config, RUN_NAME))
+    model_dir = Path(get_model_dir(model=model, art_path=str(tmp_path / "art")))
+    assert model_dir / "logs" / "vllm-runtime.log" == server_log_path(tmp_path, config.project)
+
+
 def test_art_internal_config_has_the_keys_the_trainer_sets() -> None:
     art = gpu_library("art")
     keys = set(art.dev.InternalModelConfig.__annotations__)
