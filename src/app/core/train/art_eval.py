@@ -3,8 +3,9 @@
 ART serves the newest LoRA checkpoint of a run over an OpenAI-compatible endpoint, so the
 evaluation needs no separate vLLM install (Kaggle's T4s cannot take the CUDA 13 serving pin).
 Calls go through the budgeted client, like every other real call, so they are ledgered and
-recorded. `baseline=True` registers a fresh model name on the same base: no checkpoint, so
-the untrained adapter, i.e. the SFT-only model.
+recorded. The model is registered under the GRPO run's own ART run name, so ART serves that
+run's newest checkpoint; `baseline=True` registers `<run>-baseline` on the same base instead: no
+checkpoint, so the untrained adapter, i.e. the SFT-only model.
 """
 
 import asyncio
@@ -15,7 +16,12 @@ from app.core.env.kaavali import Endpoint, OpenAICompatAgent, Task
 from app.core.eval.client import chat_client
 from app.core.eval.metrics import evaluate
 from app.core.runlog_io import Recorder
-from app.core.train.art_grpo import ArtGRPOConfig, internal_config
+from app.core.train.art_grpo import (
+    ArtGRPOConfig,
+    eval_run_name,
+    internal_config,
+    trainable_model_kwargs,
+)
 from app.schemas.episode import Episode
 
 # Every number from a 4-bit model says so (Kaggle runs train and serve a 4-bit base).
@@ -38,10 +44,9 @@ async def evaluate_checkpoint(  # pragma: no cover - needs a GPU and ART
 
     name = f"{config.model_name}-baseline" if baseline else config.model_name
     backend = LocalBackend(path=str(run_folder / "art"))
+    run_name = eval_run_name(run_folder.name, baseline=baseline)
     model = art.TrainableModel(
-        name=name,
-        project=config.project,
-        base_model=config.base_model,
+        **trainable_model_kwargs(config, run_name, name=name),
         _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
     )
     await model.register(backend)

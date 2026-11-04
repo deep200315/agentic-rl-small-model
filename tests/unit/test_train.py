@@ -11,7 +11,13 @@ from app.core.env.environment import run_episode
 from app.core.env.kaavali import Role, ScriptedAgent, load_tasks, system_prompt
 from app.core.sft.data import to_record
 from app.core.train.art_agent import RecordingAgent, messages_and_choices, to_openai
-from app.core.train.art_grpo import ArtGRPOConfig
+from app.core.train.art_grpo import (
+    LOSS_FN,
+    ArtGRPOConfig,
+    eval_run_name,
+    train_kwargs,
+    trainable_model_kwargs,
+)
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
 from app.core.train.sft import (
@@ -291,3 +297,28 @@ def test_the_merged_model_goes_to_its_own_folder_when_one_is_given(tmp_path: Pat
     assert merged_path(SFTRunConfig(out=tmp_path / "sft")) == tmp_path / "sft" / "merged"
     elsewhere = SFTRunConfig(out=tmp_path / "sft", merged_dir=tmp_path / "tmp-merged")
     assert merged_path(elsewhere) == tmp_path / "tmp-merged"
+
+
+def test_the_art_model_is_stored_under_the_grpo_run_id() -> None:
+    """ART 0.5.23 requires run_name and keeps checkpoints under it (the third smoke's error)."""
+    config = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.VERIFIABLE)
+    assert trainable_model_kwargs(config, "grpo-verifiable") == {
+        "name": "bank-verifiable",
+        "run_name": "grpo-verifiable",
+        "project": "arl-bank",
+        "base_model": config.base_model,
+    }
+    assert trainable_model_kwargs(config, "grpo-verifiable", name="x")["name"] == "x"
+
+
+def test_an_evaluation_finds_the_runs_checkpoints_and_a_baseline_finds_none() -> None:
+    assert eval_run_name("grpo-verifiable", baseline=False) == "grpo-verifiable"
+    assert eval_run_name("grpo-verifiable", baseline=True) == "grpo-verifiable-baseline"
+
+
+def test_every_grpo_step_trains_with_the_clipped_ppo_loss() -> None:
+    """ART's own default is CISPO; this project's GRPO is the clipped surrogate, passed every
+    time so a change of ART's default cannot change the method."""
+    config = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.MIX)
+    assert LOSS_FN == "ppo" and config.loss_fn == "ppo"
+    assert train_kwargs(config) == {"learning_rate": config.learning_rate, "loss_fn": "ppo"}

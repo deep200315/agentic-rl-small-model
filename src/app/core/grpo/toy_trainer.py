@@ -2,8 +2,9 @@
 
 Each step samples `tasks_per_step` training tasks, plays `group_size` episodes of each with the
 current policy, scores them with the chosen reward, turns rewards into group-relative
-advantages and takes `epochs` clipped policy-gradient steps with a KL penalty to the starting
-policy. The hacking detector watches every episode.
+advantages and takes `epochs` steps on the PPO-style clipped surrogate (eps 0.2, the loss the GPU
+trainer gets from ART with `loss_fn="ppo"`) with a k3 KL penalty to the starting policy (the GPU
+run has none). The hacking detector watches every episode.
 """
 
 import random

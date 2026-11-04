@@ -4,8 +4,12 @@ Per task, a group of G episodes is sampled from the current policy; each episode
 its reward minus the group mean, divided by the group's standard deviation (`scale=False` keeps
 only the mean, as in Dr. GRPO). The update maximises the clipped surrogate
 min(r A, clip(r, 1 - eps, 1 + eps) A) with r = pi / pi_old, minus beta times the k3 estimate of
-KL(pi || pi_ref), averaged over every action taken (here one action is one "token"). This is
-the same objective the GPU trainer optimises over the model's tokens.
+KL(pi || pi_ref), averaged over every action taken (here one action is one "token").
+
+On the GPU the same clipped surrogate is ART's `LocalBackend.train(loss_fn="ppo")` (eps 0.2)
+over the model's tokens. ART also offers "cispo", its default, which clips a detached importance
+weight times the log-prob (art/loss.py:317-377); the stages never use it. ART adds no KL term
+(kl_penalty_coef 0), so the beta * k3 penalty here is the toy's alone.
 
 `SoftmaxTable` is the toy policy: one row of logits per state.
 """

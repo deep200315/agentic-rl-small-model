@@ -35,6 +35,11 @@ from app.schemas.reward import RewardKind
 from app.schemas.run import CurvePoint, RunKind, RunSummary
 
 ART_VERSION = "openpipe-art 0.5.23"
+# ART's `LocalBackend.train` offers loss_fn "cispo" (its default: a clipped, detached
+# importance weight times the log-prob, eps 1.0 and 4.0) and "ppo" (the clipped surrogate
+# -min(r*A, clip(r, 1-eps, 1+eps)*A), eps 0.2): art/local/backend.py:1290, art/loss.py:317-377.
+# This project's GRPO is the clipped surrogate, so "ppo" is passed explicitly every time.
+LOSS_FN: Literal["ppo"] = "ppo"
 
 
 class ArtGRPOConfig(BaseModel):
@@ -64,6 +69,7 @@ class ArtGRPOConfig(BaseModel):
     # shared: ART's vLLM sleeps on the training GPU during each update (one GPU);
     # dedicated: training on GPU 0, the rollout server on GPU 1 (two GPUs, e.g. Kaggle's 2x T4).
     gpu_mode: Literal["shared", "dedicated"] = "shared"
+    loss_fn: Literal["ppo"] = LOSS_FN  # recorded with the run; see LOSS_FN
     seed: int = 0
 
     @computed_field  # type: ignore[prop-decorator]
@@ -100,6 +106,35 @@ def internal_config(config: ArtGRPOConfig) -> dict[str, Any]:
     if config.gpu_mode == "dedicated":  # sleep mode is off there; vLLM gets GPU 1 alone
         internal |= {"trainer_gpu_ids": [0], "inference_gpu_ids": [1]}
     return internal
+
+
+def trainable_model_kwargs(
+    config: ArtGRPOConfig, run_name: str, *, name: str | None = None
+) -> dict[str, Any]:
+    """`art.TrainableModel` arguments (the internal config is added on the GPU).
+
+    ART 0.5.23 requires `run_name` and keeps the run's checkpoints under it
+    (`<art>/<project>/models/<run_name>/checkpoints/<step>`; art/model.py:1504-1511,
+    art/utils/output_dirs.py:21,33); `name` is only the alias the inference server answers to.
+    The third Kaggle smoke stopped here without it.
+    """
+    return {
+        "name": name or config.model_name,
+        "run_name": run_name,
+        "project": config.project,
+        "base_model": config.base_model,
+    }
+
+
+def train_kwargs(config: ArtGRPOConfig) -> dict[str, Any]:
+    """`LocalBackend.train` keyword arguments for one GRPO step."""
+    return {"learning_rate": config.learning_rate, "loss_fn": config.loss_fn}
+
+
+def eval_run_name(run_id: str, *, baseline: bool) -> str:
+    """The ART run an evaluation registers: the GRPO run itself (its newest checkpoint), or a
+    run with no checkpoints on the same base, i.e. the SFT-only model."""
+    return f"{run_id}-baseline" if baseline else run_id
 
 
 def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
@@ -175,9 +210,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
     folder = runs_dir / run_id
     backend = LocalBackend(path=str(folder / "art"))
     model = art.TrainableModel(
-        name=config.model_name,
-        project=config.project,
-        base_model=config.base_model,
+        **trainable_model_kwargs(config, run_id),
         _internal_config=art.dev.InternalModelConfig(**internal_config(config)),
     )
     await model.register(backend)
@@ -197,7 +230,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
             provenance=Provenance.REAL,
             created_at=started,
             model=config.base_model,
-            trainer=f"{ART_VERSION} (GRPO, LoRA"
+            trainer=f"{ART_VERSION} (GRPO, loss_fn {config.loss_fn}, LoRA"
             + (" on a 4-bit base, fp16)" if config.load_in_4bit else ")"),
             reward_kind=config.reward,
             config={**config.model_dump(mode="json"), "judge": judge.name},
@@ -266,7 +299,7 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
                 for task in batch
             ]
         )
-        result = await backend.train(model, groups, learning_rate=config.learning_rate)
+        result = await backend.train(model, groups, **train_kwargs(config))
         await model.log(groups, metrics=result.metrics, step=result.step, split="train")
         kl = result.metrics.get("kl") if isinstance(result.metrics, dict) else None
         curve.append(_point(step, rows).model_copy(update={"kl": kl}))

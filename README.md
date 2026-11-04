@@ -128,10 +128,20 @@ only on what the agent says or calls. TRL's SFTTrainer trains a LoRA, which is t
 
 **GRPO** (`core/grpo/algo.py`, `core/train/art_grpo.py`). For each training task, a group of
 episodes is sampled from the current policy. Each episode's advantage is its reward minus the group
-mean, divided by the group's standard deviation. The update maximises the clipped surrogate
-`min(r·A, clip(r, 1−ε, 1+ε)·A)` minus β times the k3 estimate of KL to the starting policy. The toy
-trainer implements this exactly, with analytic gradients, on this Mac. On the GPU, ART runs the
-same rollout through its own vLLM server and trains a LoRA with Unsloth.
+mean, divided by the group's standard deviation.
+
+- **The loss, in both trainers:** the PPO-style clipped surrogate `min(r·A, clip(r, 1−ε, 1+ε)·A)`,
+  with ε = 0.2.
+- **On the GPU:** ART 0.5.23's `LocalBackend.train(loss_fn="ppo")`.
+  - ART offers two losses. `"ppo"` is the clipped surrogate. `"cispo"`, ART's default, clips a
+    detached importance weight and multiplies it by the log-probability (ε 1.0, upper 4.0)
+    (`art/local/backend.py:1290`, `art/loss.py:317-377`).
+  - The stages pass `"ppo"` on every step, and a test fails if ART's default or its options
+    change.
+  - ART runs the rollouts through its own vLLM server and trains a LoRA with Unsloth.
+  - It adds no KL term (ART's `kl_penalty_coef` defaults to 0).
+- **The toy trainer** implements the same clipped surrogate exactly, with analytic gradients, on
+  this Mac. It also subtracts β = 0.02 times the k3 estimate of KL to the starting policy.
 
 **Rewards** (`core/rewards/`):
 
@@ -452,7 +462,7 @@ The tests live in one folder per marker (ENGINEERING.md §12); the marker comes 
 
 | marker | folder | what | tests |
 | --- | --- | --- | ---: |
-| unit | `tests/unit/` | one piece in process, including every eval metric on hand-checked examples | 126 |
+| unit | `tests/unit/` | one piece in process, including every eval metric on hand-checked examples | 129 |
 | integration | `tests/integration/` | the API and database, run folders, the toy trainer, Azure contracts, experiment-log records and the backfill, the secret canary, reading git checkouts (the gate's Kaavali pin), the Kaggle stage functions (weight copy, step caps) | 45 |
 | e2e | `tests/e2e/` | the `arl` command line end to end, including the experiment logs it leaves | 27 |
 | live | `tests/live/` | real Azure calls; only with `--live`, never in `make test` | 2 |

@@ -200,6 +200,14 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     - **Where else:** `art_eval.py` builds the same model, so the eval would have failed too.
       The GPU tests only checked that ART's names exist, not their arguments.
     - **Not run:** the GRPO steps and the eval, so there are no GRPO or eval step times yet.
+    - **Fixed in code, waiting for smoke v4:**
+      - GRPO and the eval pass the run id as `run_name`; the SFT-only baseline uses
+        `<run id>-baseline`.
+      - Every `train()` call passes `loss_fn="ppo"`.
+      - `tests/gpu` now binds our arguments to ART's real `TrainableModel` and `train()`
+        signatures, and checks the `loss_fn` options and default. It runs in the CPU check too.
+      - A local check against ART 0.5.23 shows the binding fails without `run_name`, and offers
+        `['cispo', 'ppo']` with default `cispo`.
   - **Every other ART call** used by GRPO and the eval matches 0.5.23 (read from its source).
     Two notes:
     - `LocalBackend.train` defaults to `loss_fn="cispo"` (`local/backend.py:1290`), not the

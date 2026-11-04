@@ -11,6 +11,8 @@ chat-template tests run on real SFT records (ARL_TEST_SFT_DATA, else built here)
 import importlib
 import inspect
 import os
+import re
+import typing
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +60,40 @@ def test_trl_sft_config_takes_the_arguments_the_sft_stage_passes() -> None:
     parameters = inspect.signature(trl.SFTConfig).parameters
     for name in ("completion_only_loss", "dataset_text_field", "max_length", "max_steps"):
         assert name in parameters, name
+
+
+def _loss_options(parameter: inspect.Parameter) -> list[str]:
+    annotation = parameter.annotation
+    if isinstance(annotation, str):  # postponed annotations: Literal['cispo', 'ppo']
+        return re.findall(r"['\"]([^'\"]+)['\"]", annotation)
+    return [str(option) for option in typing.get_args(annotation)]
+
+
+def test_art_trainable_model_takes_the_arguments_the_grpo_and_eval_stages_pass() -> None:
+    """A missing required argument fails here, not mid-run (ART 0.5.23 added run_name)."""
+    art = gpu_library("art")
+    from app.core.train.art_grpo import ArtGRPOConfig, trainable_model_kwargs
+    from app.schemas.reward import RewardKind
+
+    config = ArtGRPOConfig(reward=RewardKind.VERIFIABLE)
+    signature = inspect.signature(art.TrainableModel.__init__)
+    for run_name in ("grpo-verifiable", "grpo-verifiable-baseline"):
+        kwargs = trainable_model_kwargs(config, run_name)
+        signature.bind(None, **kwargs, _internal_config=None)  # TypeError if one is missing
+
+
+def test_art_train_takes_the_ppo_loss_and_our_arguments() -> None:
+    local = gpu_library("art.local")
+    from app.core.train.art_grpo import LOSS_FN, ArtGRPOConfig, train_kwargs
+    from app.schemas.reward import RewardKind
+
+    signature = inspect.signature(local.LocalBackend.train)
+    signature.bind(None, None, [], **train_kwargs(ArtGRPOConfig(reward=RewardKind.JUDGE)))
+    loss_fn = signature.parameters["loss_fn"]
+    assert LOSS_FN in _loss_options(loss_fn), _loss_options(loss_fn)
+    # ART 0.5.23's default is CISPO. The stages pass "ppo" every time, so a new default cannot
+    # change the method; if this fails, ART changed it: update the README and EVALS notes.
+    assert loss_fn.default == "cispo", loss_fn.default
 
 
 def test_art_internal_config_has_the_keys_the_trainer_sets() -> None:
