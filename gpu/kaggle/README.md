@@ -172,13 +172,40 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
       (`unsloth/models/rl.py:431` and `:321-325`, through `for_training` at `llama.py:3512`).
     - That argument defaults to False (`transformers/training_args.py:896`), and TRL 0.20's
       SFTConfig keeps that default.
-  - **Fixed in code, not yet run on a GPU:**
+  - **Fixed in code** (the third smoke ran it):
     - the trainer gets `gradient_checkpointing=True`;
     - one conversation per micro-batch, 16 accumulated;
     - a 3,072-token cap. The longest of the 280 training conversations is 2,644 tokens, and SFT
       stops before loading the model if any would be truncated;
     - SFT stops before step 1 if no layer has checkpointing on;
     - after step 1 it logs the peak memory, and stops cleanly above 13 GiB.
+- **Third smoke, 2026-11-03 (kernel v3, clean clones: C `8944aad`, Kaavali `ee0d853`, vastgpu `c0b5f54`): SFT passed; GRPO failed at once on an ART API change.**
+  - **Time:** 18:40–18:53 UTC, 0.235 h; the week stood at 2.65 of 30 GPU-h after it. The 25-min limit was not reached.
+  - **Setup and checks:** ART's vLLM runtime built in 69 s; preflight 3 s; the weight copy took
+    42 s; all 10 GPU tests passed, including every SFT record fitting the 3,072 cap.
+  - **SFT** (runlog `sft-20261103-184611-10d1`, valid), from its step-1 log lines:
+    - lengths: 72 conversations, longest 2,597 tokens (`bank-003-te`), 0 truncated;
+    - checkpointing: on in the trainer flag and in 37 of 37 modules;
+    - memory after step 1: 5.08 GiB peak reserved (4.86 GiB allocated), against the 13 GiB limit.
+    - **Step times:** step 1 took 97.7 s (16 micro-batches of one conversation, longest 2,597
+      tokens), and the 3 steps took 204 s in all.
+    - **Loss:** 0.914, 0.873, 0.610.
+    - **Merge:** the merge to 16-bit finished and was saved to `/tmp/arl-smoke-merged`.
+    - **Peak memory:** GPU 0 5,347 MiB of 15,360 for the whole stage; GPU 1 3 MiB.
+  - **GRPO** (runlog `smoke-20261103T185232Z`, valid, status failed), 10 s after it started:
+    - **Error:** `TypeError: TrainableModel.__init__() missing 1 required keyword-only argument: 'run_name'`.
+    - **Why:** ART 0.5.23 requires `run_name` (`art/model.py:1511`) and uses it as the checkpoint
+      folder (`_storage_name`, `model.py:1504`; `{art}/{project}/models/{run_name}/checkpoints/NNNN`,
+      `utils/output_dirs.py:21,33`).
+    - **Where else:** `art_eval.py` builds the same model, so the eval would have failed too.
+      The GPU tests only checked that ART's names exist, not their arguments.
+    - **Not run:** the GRPO steps and the eval, so there are no GRPO or eval step times yet.
+  - **Every other ART call** used by GRPO and the eval matches 0.5.23 (read from its source).
+    Two notes:
+    - `LocalBackend.train` defaults to `loss_fn="cispo"` (`local/backend.py:1290`), not the
+      clipped PPO surrogate this project calls GRPO.
+    - Passing coroutines to `TrajectoryGroup` still works but is deprecated.
+    - W&B logging is skipped without `WANDB_API_KEY` (`model.py:960`).
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.
