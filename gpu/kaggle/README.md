@@ -50,7 +50,7 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
 | --- | --- | --- | --- |
 | `weights` (CPU) | `gpu/kaggle/weights.sh` | no GPU quota | Downloads Qwen3-4B-Instruct-2507 and Qwen3-8B-AWQ once into this kernel's output (about 14 GB). **Use `push` and `status` only: `pull` or `run-all` would download it all to the Mac.** |
 | `cpucheck` (CPU) | `CPU_CHECK=1 JUDGE=1 setup.sh`, then `stage.sh cpucheck` | no GPU quota; hard limit 40 min after setup | Before any GPU session. It checks:<br>- the weight copy to `/tmp` (its MiB/s) and the disk around it;<br>- the SFT text format and its response-only masking, with the real tokenizer on real records (`pytest tests/gpu`; the CUDA tests skip);<br>- ART's own vLLM runtime: setup builds it (ART 0.5.23 keeps vLLM out of the training venv), and the check confirms its torch has T4 `sm_75` kernels;<br>- the judge's `vllm serve` line, and ART's engine arguments in that runtime, through vLLM's own parser (`gpu/kaggle/vllm_args.py`). |
-| `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 3 SFT steps and the merge, GRPO 1 step then resumed to 2, a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
+| `smoke` | `setup.sh`, then `stage.sh smoke` | **hard limit 25 min after setup**; Kaggle kills the kernel at 36 min | `pytest tests/gpu`, 2 SFT steps and the merge, GRPO 1 step then resumed to 2 (2 tasks × groups of 4; fails if ART trained in neither step), a 2-task eval. Every step, the copy included, is capped at what is left of the 25 min |
 | `week1` | `setup.sh`, then `stage.sh week1` | **≈ 4.5–6 h of the 8 h** | SFT 0.3–0.5 h, GRPO verifiable 3–4 h (40 steps; my guess is 4–6 min per step), two evaluations ~0.5 h |
 | `week1-resume` | the same, from week1's output | the rest | only if week1 stopped for the session limit |
 | `week2` | `JUDGE=1 setup.sh`, then `stage.sh week2` | **≈ 9.5–11.5 h of the ~12 h** | judge on GPU 1; GRPO judge and mix at 4–5 h each, plus their evaluations |
@@ -471,6 +471,36 @@ VASTGPU_KAGGLE_USER=deepthanushk $VG push --stage weights --yes
     - GRPO, the eval and the check close ART's backend on every exit, within 120 s.
     - A CPU test runs `train_grpo` end to end against a stand-in ART with the same refusal.
   - **Not run:** the GRPO update, the eval.
+- **Twelfth smoke, 2026-11-04 (kernel v12, C `c93e03f`): everything ran to the end of the eval, which then could not write to its database; and ART skipped both GRPO updates.**
+  - **Time:** 17:32–17:56 UTC, 0.403 h; the week stood at 4.55 of 30 GPU-h after it.
+  - **Records:** runlog `art-check-20261104-173657-e60e`, `sft-20261104-174055-eb90`,
+    `grpo/smoke-20261104T174639Z` and `…T175009Z`, and `eval-trained-20261104-175324-259a`, all
+    valid; the kernel log is `kernel-log-v12.txt`. v11's records moved to `v11/`.
+  - **The ART check passed:** import probe 36.4 s, ready in 113.0 s, and the reply carried the
+    token ids.
+  - **SFT:** 3 steps in 196 s, loss 0.91 → 0.87 → 0.61, step-1 peak 5.1 GiB.
+  - **GRPO, both calls:** 8 episodes and 33 rollout calls (2.8–43.2 s each), 109 s and 118 s per
+    step. The second call resumed from the first one's checkpoint. Peak memory: GPU 0 5,367 MiB,
+    GPU 1 12,387 MiB.
+  - **The eval:** 2 tasks × 1 trial on the step-2 model, 8 calls through the budgeted client (cap
+    36); neither task passed. Its runlog closed as succeeded.
+  - **The failure:** after the eval, `eval-trained` imports its run into the dashboard database,
+    and SQLite could not open the file. The smoke moved the data, runs and ledger paths into its
+    own folder but not `ARL_DATABASE_URL`. That still pointed at `gpu/results-kaggle/arl.db`, a
+    folder only week1 creates. week1 was not affected; the CPU check had the same gap.
+  - **Found too, and more important:** ART printed "Skipping tuning as there is no suitable data"
+    at both steps. Every group of 2 had one reward (one group passed both, three failed both), so
+    there was no advantage to train on and no update ran. The training step itself is still
+    untested on the T4.
+  - **Fixed in code:**
+    - One stage function sets every output path (data, runs, database, ledger) under a stage's
+      folder and creates the folder. Every stage uses it, and a test checks that nothing else
+      sets these paths.
+    - Each GRPO step's log line now carries ART's own update numbers: trainable groups, loss and
+      trainer seconds.
+    - The smoke's GRPO runs groups of 4 (8 episodes a step), and it fails if no step trained.
+    - Its SFT stops after 2 steps instead of 3 to pay for the larger groups inside the 25 min.
+      v3, v11 and v12 each ran 3 SFT steps already. v12 used about 20 of the 25 min.
 - **CPU check, 2026-11-03: passed on v4.** Kaggle CPU sessions, no GPU quota: v1–v4 took 0.68 h in all.
   - **Pushed from:** clean sibling clones. C `2f77724`, Kaavali `ee0d853`, runlog `417252e`,
     vastgpu `v0.9.0`.

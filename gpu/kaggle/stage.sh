@@ -7,7 +7,7 @@
 #                                            real tokenizer, ART's vLLM runtime (built by setup),
 #                                            the judge's and ART's vLLM arguments
 #   bash gpu/kaggle/stage.sh smoke           ART's rollout server started and stopped first, GPU
-#                                            checks, 3 SFT steps and the merge, GRPO 1 step then
+#                                            checks, 2 SFT steps and the merge, GRPO 1 step then
 #                                            resumed to 2, a 2-task eval; hard limit 25 min
 #   bash gpu/kaggle/stage.sh sft             SFT for format (4-bit LoRA, fp16); resumes
 #   bash gpu/kaggle/stage.sh grpo REWARD     verifiable (week 1: rollouts on GPU 1) | judge | mix
@@ -59,10 +59,14 @@ RESUME_FROM="${RESUME_FROM:-$(find_input gpu/results-kaggle llm_ledger.json)}"
 
 started="$(cat /tmp/arl-session-start 2>/dev/null || date +%s)"
 export ARL_SESSION_STARTED_AT="${ARL_SESSION_STARTED_AT:-$started}"
-export ARL_DATA_DIR="$RESULTS"
-export ARL_RUNS_DIR="$RESULTS/runlog"
-export ARL_DATABASE_URL="sqlite:///$RESULTS/arl.db"
-export ARL_LEDGER_PATH="$RESULTS/llm_ledger.json"
+outputs() { # folder ledger-file: every ARL_* output path inside the folder, which then exists
+  # The twelfth smoke set three of these for its own folder but not the database, so its eval
+  # wrote to gpu/results-kaggle/arl.db, a folder only week1 creates: "unable to open database".
+  mkdir -p "$1"
+  export ARL_DATA_DIR="$1" ARL_RUNS_DIR="$1/runlog" ARL_DATABASE_URL="sqlite:///$1/arl.db"
+  export ARL_LEDGER_PATH="$1/$2"
+}
+outputs "$RESULTS" llm_ledger.json
 export ARL_JUDGE_BASE_URL="${ARL_JUDGE_BASE_URL:-http://127.0.0.1:8102/v1}"
 export ARL_JUDGE_MODEL="${ARL_JUDGE_MODEL:-judge}"
 export ACCELERATE_MIXED_PRECISION=fp16 # T4: no bf16
@@ -225,6 +229,26 @@ evaluate() { # reward [--baseline]
   mkdir -p "$RESULTS/done" && touch "$marker"
 }
 
+grpo_updates() { # run.log files: one line per GRPO step; fails if ART trained in none of them
+  awk '
+    function field(name) {
+      if (!match($0, "\"" name "\":[^,}]*")) return "?"
+      return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 3)
+    }
+    /"event":"train_step"/ {
+      groups = field("trainable_groups")
+      if (groups + 0 > 0) trained++
+      printf "GRPO step %s: %s s, %s episodes (a full step has 48), %s groups trained, loss %s\n",
+        field("step"), field("step_seconds"), field("episodes"), groups, field("train_loss")
+    }
+    END {
+      if (!trained) {
+        print "no GRPO update ran: every group had one reward, so ART skipped training" > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$@"
+}
 art_check() { # reward logs-dir: ART's rollout server started exactly as GRPO will start it, a
   # few tokens, stopped (src/app/core/train/art_preflight.py). First, so a server that cannot
   # start (the fourth smoke) costs a model load, not SFT. ART's working folder, and with it the
@@ -265,7 +289,7 @@ case "$stage" in
     # A Kaggle CPU session, which costs no GPU quota: everything the smoke checks that needs no
     # GPU, so a GPU session is never spent finding it. Hard limit: 40 min after this line.
     CHECK="${CHECK_DIR:-gpu/results-kaggle-cpucheck}"
-    export ARL_DATA_DIR="$CHECK" ARL_RUNS_DIR="$CHECK/runlog" ARL_LEDGER_PATH="$CHECK/ledger.json"
+    outputs "$CHECK" ledger.json
     export ARL_SESSION_STOP_HOURS="${CHECK_HOURS:-1.5}"
     STAGE_DEADLINE=$(($(date +%s) + ${CHECK_MINUTES:-40} * 60))
     export STAGE_DEADLINE
@@ -292,7 +316,7 @@ case "$stage" in
   smoke)
     SMOKE="${SMOKE_DIR:-gpu/results-kaggle-smoke}"
     MERGED="/tmp/arl-smoke-merged"
-    export ARL_DATA_DIR="$SMOKE" ARL_RUNS_DIR="$SMOKE/runlog" ARL_LEDGER_PATH="$SMOKE/ledger.json"
+    outputs "$SMOKE" ledger.json
     # A hard wall-clock limit of 25 min from here (SMOKE_MINUTES): every step, the weight copy
     # included, is capped at what is left of it, so a hang or a slow load stops the smoke
     # instead of eating the quota. The kernel's own timeout (gpu/vastai.toml) is the backstop.
@@ -310,16 +334,17 @@ case "$stage" in
     "$ARL" sft-data --out "$SMOKE/sft/train.jsonl"
     CUDA_VISIBLE_DEVICES=0 bounded "$TRAIN_ARL" train-sft "${PROFILE[@]}" \
       --base-model "$BASE_MODEL" --data "$SMOKE/sft/train.jsonl" --out "$SMOKE/sft" \
-      --merged-dir "$MERGED" --max-steps 3
+      --merged-dir "$MERGED" --max-steps 2
+    # Groups of 4: in groups of 2 both of the twelfth smoke's steps had one reward per group, so
+    # ART had nothing to train on and skipped both updates.
     for steps in 1 2; do # the second call resumes from the first one's checkpoint
       bounded "$TRAIN_ARL" train-grpo "${PROFILE[@]}" --reward verifiable --judge fake \
-        --run-id smoke --base-model "$MERGED" --steps "$steps" --tasks-per-step 2 --group-size 2
+        --run-id smoke --base-model "$MERGED" --steps "$steps" --tasks-per-step 2 --group-size 4
     done
     # 2 tasks x 1 trial: at most 36 calls (3 customer turns x 6 agent steps each), on this GPU.
     ARL_HARD_LIMIT="${ARL_HARD_LIMIT:-36}" bounded "$TRAIN_ARL" eval-trained "${PROFILE[@]}" \
       --run-id smoke --base-model "$MERGED" --limit 2 --trials 1
-    grep -h '"event":"train_step"' "$SMOKE"/runlog/grpo/*/run.log |
-      sed -n 's/.*"step_seconds":\([0-9.]*\).*/smoke GRPO step: \1 s for 4 episodes (a full step has 48)/p'
+    grpo_updates "$SMOKE"/runlog/grpo/*/run.log # fails the smoke if no update ran
     ;;
   sft) restore && enough_time 45 && BASE_MODEL="$(local_copy "$BASE_MODEL")" && sft ;;
   grpo)

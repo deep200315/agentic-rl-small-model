@@ -60,7 +60,7 @@ kernel_sources = ["deepthanushk/vastgpu-agentic-rl-small-model-weights"]
 
 [[stage]]
 name = "smoke"
-description = "Kaggle check: preflight, GPU APIs, 3 SFT steps and the merge, GRPO resumed, a 2-task eval; hard limit 25 min after setup"
+description = "Kaggle check: preflight, GPU APIs, 2 SFT steps and the merge, GRPO resumed with at least one real update, a 2-task eval; hard limit 25 min after setup"
 backend = "kaggle"
 machine_shape = "NvidiaTeslaT4"
 enable_internet = true

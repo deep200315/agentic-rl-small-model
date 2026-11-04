@@ -18,6 +18,7 @@ from app.core.train.art_grpo import (
     internal_config,
     train_kwargs,
     trainable_model_kwargs,
+    update_fields,
 )
 from app.core.train.profiles import GPUProfile, grpo_config, sft_config
 from app.core.train.session import SessionClock
@@ -323,6 +324,21 @@ def test_every_grpo_step_trains_with_the_clipped_ppo_loss() -> None:
     config = grpo_config(GPUProfile.KAGGLE_T4, RewardKind.MIX)
     assert LOSS_FN == "ppo" and config.loss_fn == "ppo"
     assert train_kwargs(config) == {"learning_rate": config.learning_rate, "loss_fn": "ppo"}
+
+
+def test_each_step_logs_whether_art_trained_or_skipped_the_update() -> None:
+    """ART skips the update when every group had one reward (both of the twelfth smoke's steps);
+    the step's log line says so through the trainable-group count."""
+    skipped = {"data/step_num_groups_trainable": 0.0, "time/step_backend_train_s": 3.5}
+    assert update_fields(skipped) == {
+        "trainable_groups": 0.0,
+        "train_loss": None,
+        "train_seconds": 3.5,
+    }
+    trained = {"data/step_num_groups_trainable": 2.0, "loss/train": 0.04, "other": 1.0}
+    assert update_fields(trained)["trainable_groups"] == 2.0
+    assert update_fields(trained)["train_loss"] == 0.04
+    assert set(update_fields(None).values()) == {None}
 
 
 @pytest.mark.parametrize("reward", list(RewardKind))

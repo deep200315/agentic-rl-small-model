@@ -165,3 +165,63 @@ def test_the_memory_summary_reports_a_gpu_that_stayed_at_zero(tmp_path: Path) ->
         "GPU 0 peak 3 MiB of 15360 MiB",
         "GPU 1 peak 0 MiB of 15360 MiB",
     ]
+
+
+def test_every_output_path_lands_inside_the_stages_own_folder(tmp_path: Path) -> None:
+    """The twelfth smoke moved three paths into its folder but not the database, so its eval
+    could not open gpu/results-kaggle/arl.db, a folder only week1 creates."""
+    folder = tmp_path / "results-kaggle-smoke"
+    script = f'{functions("outputs")}\noutputs {folder} ledger.json\nenv | grep "^ARL_"'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+    paths = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    assert paths == {
+        "ARL_DATA_DIR": str(folder),
+        "ARL_RUNS_DIR": f"{folder}/runlog",
+        "ARL_DATABASE_URL": f"sqlite:///{folder}/arl.db",
+        "ARL_LEDGER_PATH": f"{folder}/ledger.json",
+    }
+    assert folder.is_dir()  # SQLite creates the file, not its folder
+    for name in paths:  # set nowhere else, so no stage can move only some of them
+        assert len(re.findall(rf"\b{name}=", STAGE.read_text())) == 1, name
+
+
+def train_step(fields: str) -> str:
+    return '{"level":"info","event":"train_step","run_id":"smoke","fields":{' + fields + "}}\n"
+
+
+# The twelfth smoke's first step, as logged: no update fields, and ART had skipped training.
+V12_STEP = (
+    '"step":0,"episodes":4,"mean_reward":0.5,"success_rate":0.5,"verifiable_mean":0.5,'
+    '"judge_mean":null,"hacking_rate":0.0,"kl":null,"step_seconds":108.92988276481628'
+)
+
+
+def grpo_updates(tmp_path: Path, *logs: str) -> subprocess.CompletedProcess[str]:
+    files = []
+    for i, text in enumerate(logs):
+        (tmp_path / f"run{i}.log").write_text('{"event":"run_started"}\n' + text)
+        files.append(str(tmp_path / f"run{i}.log"))
+    script = f"{functions('grpo_updates')}\ngrpo_updates {' '.join(files)}"
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+
+def test_a_smoke_whose_steps_all_skipped_the_update_fails(tmp_path: Path) -> None:
+    skipped = ',"trainable_groups":0.0,"train_loss":null,"train_seconds":4.2'
+    result = grpo_updates(tmp_path, train_step(V12_STEP), train_step(V12_STEP + skipped))
+    assert result.returncode == 1
+    assert "no GRPO update ran" in result.stderr
+    assert result.stdout.splitlines()[0] == (
+        "GRPO step 0: 108.92988276481628 s, 4 episodes (a full step has 48), ? groups trained, "
+        "loss ?"
+    )
+
+
+def test_one_step_that_trained_is_enough_and_each_step_is_reported(tmp_path: Path) -> None:
+    first = '"step":0,"episodes":8,"step_seconds":150.5,"trainable_groups":0.0,"train_loss":null'
+    second = '"step":1,"episodes":8,"step_seconds":171.0,"trainable_groups":1.0,"train_loss":0.031'
+    result = grpo_updates(tmp_path, train_step(first), train_step(second))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "GRPO step 0: 150.5 s, 8 episodes (a full step has 48), 0.0 groups trained, loss null",
+        "GRPO step 1: 171.0 s, 8 episodes (a full step has 48), 1.0 groups trained, loss 0.031",
+    ]

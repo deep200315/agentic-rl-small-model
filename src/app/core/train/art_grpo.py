@@ -54,6 +54,14 @@ ART_VERSION = "openpipe-art 0.5.23"
 # -min(r*A, clip(r, 1-eps, 1+eps)*A), eps 0.2): art/local/backend.py:1290, art/loss.py:317-377.
 # This project's GRPO is the clipped surrogate, so "ppo" is passed explicitly every time.
 LOSS_FN: Literal["ppo"] = "ppo"
+# What ART 0.5.23's `train` reports about the update itself, logged with every step. ART skips
+# the update when every group had one reward (no advantage): it prints "Skipping tuning" and
+# reports 0 trainable groups (local/backend.py:1603-1630). Both of the twelfth smoke's steps did.
+UPDATE_METRICS = {
+    "trainable_groups": "data/step_num_groups_trainable",  # metrics_taxonomy.py:94
+    "train_loss": "loss/train",  # unsloth/service.py:732
+    "train_seconds": "time/step_backend_train_s",  # _backend_training.py:137-139
+}
 # ART waits up to 20 s per service it closes (local/backend.py:31, utils/lifecycle.py:15).
 CLOSE_SECONDS = 120.0
 
@@ -187,6 +195,12 @@ async def close_backend(backend: Any, seconds: float = CLOSE_SECONDS) -> str | N
         print(problem, file=sys.stderr)
         return problem
     return None
+
+
+def update_fields(metrics: Any) -> dict[str, float | None]:
+    """The update's own numbers from ART's step metrics (None where ART gave none)."""
+    found = metrics if isinstance(metrics, dict) else {}
+    return {name: found.get(key) for name, key in UPDATE_METRICS.items()}
 
 
 def prune_checkpoints(art_dir: Path, keep: int) -> list[Path]:
@@ -366,7 +380,12 @@ async def train_grpo(  # pragma: no cover - needs a GPU and ART
             clock.record_step(clock.clock() - step_started)
             prune_checkpoints(folder / "art", config.keep_checkpoints)
             if recorder is not None:
-                log_step(recorder, curve[-1], step_seconds=clock.step_seconds[-1])
+                log_step(
+                    recorder,
+                    curve[-1],
+                    step_seconds=clock.step_seconds[-1],
+                    **update_fields(result.metrics),
+                )
             # Rewrite the run folder every step, so a stopped instance still leaves results.
             write_run(
                 folder, summary(f"step {step + 1} of {config.steps}"), curve, detector.examples()
