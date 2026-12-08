@@ -13,8 +13,9 @@ the task checks failed, and saves them as examples.
 > **Status (built on a Mac with no NVIDIA GPU).** The environment, rewards, hacking detector,
 > rollout loop, metrics, API and dashboard run here, with a toy policy and a fake judge. Those
 > numbers check that the pipeline works; they say nothing about any model. The GPU stages (SFT,
-> GRPO with ART, vLLM serving, evaluation) are ready to launch from `gpu/` and have not been run,
-> so no trained-model number appears anywhere in this repo yet. The frontier model's numbers are
+> GRPO with ART, vLLM serving, evaluation) passed a smoke run on Kaggle 2×T4 (see GPU stages
+> below), but the full training runs haven't been done, so no trained-model number appears anywhere
+> in this repo yet. The frontier model's numbers are
 > measured.
 
 **Scorecard: [EVALS.md](EVALS.md).** It lists every measured number with its 95% CI, n, date and
@@ -324,7 +325,7 @@ The full comparison stays at `ARL_HARD_LIMIT=0` until the owner agrees a deploym
 ARL_FRONTIER_DEPLOYMENT=<deployment> ARL_HARD_LIMIT=<agreed> uv run arl eval --agent frontier
 ```
 
-## GPU stages (not run yet)
+## GPU stages (smoke passed, full runs not started)
 
 The primary plan is **Kaggle's free 2× T4** ([gpu/kaggle/README.md](gpu/kaggle/README.md)).
 
@@ -338,9 +339,13 @@ The primary plan is **Kaggle's free 2× T4** ([gpu/kaggle/README.md](gpu/kaggle/
   10.5 h. Running the same command in the next session resumes it.
 - **Logs:** each session writes runlog records of every rollout, judge call, episode and step.
 
-`bash gpu/kaggle/stage.sh smoke` is the 20-minute check before any long run. Its first run, on
-2026-11-03, failed in SFT after a 36-minute weight load. Both causes are fixed, and the smoke has
-not been re-run yet; see [gpu/kaggle/README.md](gpu/kaggle/README.md).
+`bash gpu/kaggle/stage.sh smoke` is the 20-minute check before any long run. It took 14 tries
+to get the whole pipeline through on the T4 (ART/vLLM driver paths, eager mode, token ids for ART,
+thread pools; the full list is in the T1 row of [EVALS.md](EVALS.md)). **Smoke v14 passed on
+2026-11-04** on Kaggle 2×T4: SFT ran (3 steps, loss 0.91 → 0.61), then a real GRPO update on the
+T4 (one group of 4 trained, loss 0.067, 69 s), then the resumed run and a 2-task eval, all recorded
+in runlog. This only shows the pipeline works end to end; it's not a trained-model result. See
+[gpu/kaggle/README.md](gpu/kaggle/README.md).
 
 The owner made these decisions on 2026-11-03:
 
