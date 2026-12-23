@@ -33,7 +33,7 @@ vastgpu = { path = "../00-vastgpu", editable = true }
 
 [dependency-groups]
 dev = [
-    # GPU stages (gpu/vastai.toml), run with `uv run vastgpu`; 0.10.0 is the version in use.
+    # GPU stages (gpu/vastai.toml), run with `uv run vastgpu`; uv.lock records the version in use.
     "vastgpu>=0.10.0",
     "pytest>=8.3",
     "ruff>=0.8",

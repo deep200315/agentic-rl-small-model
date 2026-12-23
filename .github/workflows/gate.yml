@@ -4,10 +4,14 @@
 #
 # Kaavali, runlog and vastgpu are path dependencies (../04-kaavali, ../00-runlog,
 # ../00-vastgpu), so all four repositories are checked out side by side, as on the owner's
-# Mac. This assumes they are published as <owner>/<folder name>; change the *_REPO values if
-# not. Kaavali has no release tag yet, so it is checked out at the commit pinned in
+# Mac. This assumes they are published as <owner>/kaavali, <owner>/runlog and
+# <owner>/vastgpu; change the *_REPO values if not.
+# Kaavali has no release tag yet, so it is checked out at the commit pinned in
 # evals/thresholds.yaml (kaavali_commit), the one the gate's numbers were measured with; the
 # gate refuses any other commit and any uncommitted change.
+# While runlog and vastgpu are private, checking them out needs the secret
+# PORTFOLIO_READ_TOKEN (read-only access to their contents). Without it the default token is
+# used, which is enough once they are public.
 name: gate
 
 on:
@@ -16,9 +20,10 @@ on:
     branches: [main]
 
 env:
-  KAAVALI_REPO: ${{ github.repository_owner }}/04-kaavali
-  RUNLOG_REPO: ${{ github.repository_owner }}/00-runlog
-  VASTGPU_REPO: ${{ github.repository_owner }}/00-vastgpu
+  # Not KAAVALI_REPO: evals/gate.sh reads that name as the path of a local checkout.
+  KAAVALI_GITHUB_REPO: ${{ github.repository_owner }}/kaavali
+  RUNLOG_REPO: ${{ github.repository_owner }}/runlog
+  VASTGPU_REPO: ${{ github.repository_owner }}/vastgpu
 
 defaults:
   run:
@@ -32,22 +37,27 @@ jobs:
         with:
           path: 08-agentic-rl-small-model
       - id: pin
-        run: echo "kaavali=$(sed -n 's/^kaavali_commit: *//p' evals/thresholds.yaml)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "kaavali=$(sed -n 's/^kaavali_commit: *//p' evals/thresholds.yaml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          repository: ${{ env.KAAVALI_REPO }}
+          repository: ${{ env.KAAVALI_GITHUB_REPO }}
           ref: ${{ steps.pin.outputs.kaavali }}
           path: 04-kaavali
           fetch-depth: 0  # evals/gate.sh clones the pinned commit from this checkout
       - uses: actions/checkout@v7
         with:
           repository: ${{ env.RUNLOG_REPO }}
+          token: ${{ secrets.PORTFOLIO_READ_TOKEN || github.token }}
+          persist-credentials: false
           ref: v0.1.0
           path: 00-runlog
       - uses: actions/checkout@v7
         with:
           repository: ${{ env.VASTGPU_REPO }}
-          ref: v0.10.0
+          token: ${{ secrets.PORTFOLIO_READ_TOKEN || github.token }}
+          persist-credentials: false
+          ref: v0.12.2
           path: 00-vastgpu
       # setup-uv publishes no moving major tag after v7, so pin the release.
       - uses: astral-sh/setup-uv@v10.3.3
